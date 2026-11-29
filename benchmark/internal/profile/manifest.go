@@ -138,8 +138,8 @@ func LoadFromEnv() (Manifest, error) {
 	if m.H4MaxRuns < m.H4Runs {
 		return m, fmt.Errorf("DWSS_BENCH_H4_MAX_RUNS=%d must be >= DWSS_BENCH_H4_RUNS=%d", m.H4MaxRuns, m.H4Runs)
 	}
-	if m.RampUpSec < 1 {
-		return m, fmt.Errorf("DWSS_BENCH_RAMP_UP_SEC must be >= 1")
+	if m.RampUpSec < 0 {
+		return m, fmt.Errorf("DWSS_BENCH_RAMP_UP_SEC must be >= 0")
 	}
 	if m.SteadySec < 5 {
 		return m, fmt.Errorf("DWSS_BENCH_STEADY_SEC must be >= 5 (steady phase for metrics)")
