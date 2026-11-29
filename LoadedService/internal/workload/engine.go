@@ -3,6 +3,7 @@ package workload
 import (
 	"math/rand"
 	"runtime"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -76,5 +77,6 @@ func (e *Engine) ResetCold() error {
 	e.index = nil
 	e.indexBuilt = false
 	e.indexCold = true
+	debug.FreeOSMemory()
 	return nil
 }

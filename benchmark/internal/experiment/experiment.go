@@ -116,6 +116,9 @@ func RunSDw(ctx context.Context, m profile.Manifest) (Result, error) {
 		out.SessionReadyAt = time.Now().UTC()
 		log.Printf("[s-dw] session %s holding mirror at %s", sid, out.SessionReadyAt.Format(time.RFC3339))
 
+		cancel()
+		log.Printf("[s-dw] loadgen stopped at ready for session %s", sid)
+
 		loadErr := <-errCh
 		out.LoadgenDurationMs = time.Since(loadStart).Milliseconds()
 		if loadErr == nil {
