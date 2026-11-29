@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -124,7 +125,7 @@ func RunSDw(ctx context.Context, m profile.Manifest) (Result, error) {
 		if loadErr == nil {
 			log.Printf("[s-dw] loadgen completed for session %s in %dms", sid, out.LoadgenDurationMs)
 		}
-		if loadErr != nil && loadErr != context.Canceled && loadErr != context.DeadlineExceeded {
+		if loadErr != nil && !errors.Is(loadErr, context.Canceled) && !errors.Is(loadErr, context.DeadlineExceeded) {
 			return out, loadErr
 		}
 		if err := coord.CompleteSession(m.CoordURL, sid); err != nil {
