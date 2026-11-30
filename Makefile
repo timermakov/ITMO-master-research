@@ -77,13 +77,13 @@ compose-down:
 	docker compose -f deploy/docker-compose.yml --env-file .env.local down
 
 bench-s0:
-	cd benchmark && go run ./cmd/bench run s0-control --out ../results/s0
+	cd benchmark && go run ./cmd/bench run --scenarios s0-control --out ../results/s0
 
 bench-s-ref:
-	cd benchmark && go run ./cmd/bench run s-ref --out ../results/s-ref
+	cd benchmark && go run ./cmd/bench run --scenarios s-ref --out ../results/s-ref
 
 bench-s-dw:
-	cd benchmark && go run ./cmd/bench run s-dw --out ../results/s-dw
+	cd benchmark && go run ./cmd/bench run --scenarios s-dw --out ../results/s-dw
 
 bench-overhead:
 	cd benchmark && go run ./cmd/bench run --scenarios overhead --out ../results/overhead
