@@ -1,4 +1,4 @@
-.PHONY: test vet lint build tidy profile-cpu profile-flame profile-heap load compose-up compose-down bench-s0 bench-s-ref bench-s-dw bench-overhead bench-h4 bench-all figures
+.PHONY: test vet lint build tidy profile-cpu profile-flame profile-heap load compose-up compose-down bench-s0 bench-s-ref bench-s-dw bench-overhead bench-h4 bench-all bench-all-interleaved figures
 
 ifneq (,$(wildcard .env.local))
 include .env.local
@@ -90,6 +90,9 @@ bench-overhead:
 
 bench-all:
 	cd benchmark && go run ./cmd/bench run --scenarios all --out ../results/full
+
+bench-all-interleaved:
+	cd benchmark && go run ./cmd/bench run --scenarios all --interleave --out ../results/full-interleaved
 
 figures:
 	python -m pip install -q -r scripts/benchmark-figures/requirements.txt

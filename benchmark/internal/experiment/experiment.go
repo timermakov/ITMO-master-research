@@ -24,6 +24,7 @@ import (
 type RunRecord struct {
 	RunIndex           int            `json:"runIndex"`
 	Attempt            int            `json:"attempt,omitempty"`
+	Cycle              int            `json:"cycle,omitempty"`
 	Probe              probe.Sample   `json:"probe"`
 	Series             []probe.Sample `json:"series,omitempty"`
 	State              StateSnapshot  `json:"state,omitempty"`
@@ -66,90 +67,120 @@ type Result struct {
 
 // RunS0Control: each run = reset → probe (no warmup).
 func RunS0Control(m profile.Manifest) (Result, error) {
-	return runIndependent(m, "s0-control", func(context.Context) (WarmupOutcome, error) {
-		return WarmupOutcome{}, nil
-	}, false)
+	warmup, trackReady, err := warmupFor("s0-control", m)
+	if err != nil {
+		return Result{}, err
+	}
+	return runIndependent(m, "s0-control", warmup, trackReady)
 }
 
 // RunSRef: each run = reset → POST /warmup → probe.
 func RunSRef(m profile.Manifest) (Result, error) {
-	return runIndependent(m, "s-ref", func(ctx context.Context) (WarmupOutcome, error) {
-		body, _ := json.Marshal(m.Profile)
-		resp, err := http.Post(m.WarmupURL+"/warmup", "application/json", bytes.NewReader(body))
-		if err != nil {
-			return WarmupOutcome{}, err
-		}
-		_ = resp.Body.Close()
-		if err := WaitWarmWorkload(m.WarmupURL, 2*time.Second); err != nil {
-			return WarmupOutcome{}, err
-		}
-		return WarmupOutcome{}, nil
-	}, false)
+	warmup, trackReady, err := warmupFor("s-ref", m)
+	if err != nil {
+		return Result{}, err
+	}
+	return runIndependent(m, "s-ref", warmup, trackReady)
 }
 
 // RunSDw: each run = reset → session + loadgen (mirror held) → complete → settle → probe.
 func RunSDw(ctx context.Context, m profile.Manifest) (Result, error) {
-	return runIndependent(m, "s-dw", func(runCtx context.Context) (WarmupOutcome, error) {
-		out := WarmupOutcome{PostLoadSettleMs: m.PostLoadSettleMs}
-		if err := coord.BaselineMirror(m.CoordURL, m.ActiveInst); err != nil {
-			return out, err
-		}
-		sid, err := coord.StartSession(m.CoordURL, m.TargetInst, m.ActiveInst, m.ReadyAfter)
-		if err != nil {
-			return out, err
-		}
-		out.SessionID = sid
-		lp := m.LoadProfile()
-		totalSec := m.TotalLoadSec()
-		log.Printf("[s-dw] session %s started; load profile total=%ds ramp=%ds steady=%ds down=%ds",
-			sid, totalSec, lp.RampUpSec, lp.SteadySec, lp.RampDownSec)
+	warmup, trackReady, err := warmupFor("s-dw", m)
+	if err != nil {
+		return Result{}, err
+	}
+	return runIndependent(m, "s-dw", warmup, trackReady)
+}
 
-		loadCtx, cancel := context.WithTimeout(runCtx, time.Duration(totalSec+30)*time.Second)
-		defer cancel()
-		loadStart := time.Now()
-		errCh := make(chan error, 1)
-		go func() {
-			errCh <- loadgen.RunPhased(loadCtx, m.ProxyURL, m.Profile, lp)
-		}()
+// warmupFor returns the warmup phase and readyz tracking flag for a scenario.
+func warmupFor(name string, m profile.Manifest) (func(context.Context) (WarmupOutcome, error), bool, error) {
+	switch name {
+	case "s0-control":
+		return func(context.Context) (WarmupOutcome, error) {
+			return WarmupOutcome{}, nil
+		}, false, nil
+	case "s-ref":
+		return func(ctx context.Context) (WarmupOutcome, error) {
+			body, _ := json.Marshal(m.Profile)
+			resp, err := http.Post(m.WarmupURL+"/warmup", "application/json", bytes.NewReader(body))
+			if err != nil {
+				return WarmupOutcome{}, err
+			}
+			_ = resp.Body.Close()
+			if err := WaitWarmWorkload(m.WarmupURL, 2*time.Second); err != nil {
+				return WarmupOutcome{}, err
+			}
+			return WarmupOutcome{}, nil
+		}, false, nil
+	case "s-dw":
+		return func(runCtx context.Context) (WarmupOutcome, error) {
+			return runSDwWarmup(runCtx, m)
+		}, true, nil
+	default:
+		return nil, false, fmt.Errorf("unknown scenario %s", name)
+	}
+}
 
-		if err := coord.WaitSessionHolding(m.CoordURL, sid, totalSec+60); err != nil {
-			return out, err
-		}
-		out.SessionReadyAt = time.Now().UTC()
-		log.Printf("[s-dw] session %s holding mirror at %s", sid, out.SessionReadyAt.Format(time.RFC3339))
+func runSDwWarmup(runCtx context.Context, m profile.Manifest) (WarmupOutcome, error) {
+	out := WarmupOutcome{PostLoadSettleMs: m.PostLoadSettleMs}
+	if err := coord.BaselineMirror(m.CoordURL, m.ActiveInst); err != nil {
+		return out, err
+	}
+	sid, err := coord.StartSession(m.CoordURL, m.TargetInst, m.ActiveInst, m.ReadyAfter)
+	if err != nil {
+		return out, err
+	}
+	out.SessionID = sid
+	lp := m.LoadProfile()
+	totalSec := m.TotalLoadSec()
+	log.Printf("[s-dw] session %s started; load profile total=%ds ramp=%ds steady=%ds down=%ds",
+		sid, totalSec, lp.RampUpSec, lp.SteadySec, lp.RampDownSec)
 
-		cancel()
-		log.Printf("[s-dw] loadgen stopped at ready for session %s", sid)
+	loadCtx, cancel := context.WithTimeout(runCtx, time.Duration(totalSec+30)*time.Second)
+	defer cancel()
+	loadStart := time.Now()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- loadgen.RunPhased(loadCtx, m.ProxyURL, m.Profile, lp)
+	}()
 
-		loadErr := <-errCh
-		out.LoadgenDurationMs = time.Since(loadStart).Milliseconds()
-		if loadErr == nil {
-			log.Printf("[s-dw] loadgen completed for session %s in %dms", sid, out.LoadgenDurationMs)
-		}
-		if loadErr != nil && !errors.Is(loadErr, context.Canceled) && !errors.Is(loadErr, context.DeadlineExceeded) {
-			return out, loadErr
-		}
-		if err := coord.CompleteSession(m.CoordURL, sid); err != nil {
-			return out, err
-		}
-		log.Printf("[s-dw] session %s completed; mirror disabled", sid)
+	if err := coord.WaitSessionHolding(m.CoordURL, sid, totalSec+60); err != nil {
+		return out, err
+	}
+	out.SessionReadyAt = time.Now().UTC()
+	log.Printf("[s-dw] session %s holding mirror at %s", sid, out.SessionReadyAt.Format(time.RFC3339))
 
-		if err := cold.WaitReady(m.WarmupURL, 120*time.Second); err != nil {
-			return out, err
-		}
-		m.PostLoadSettle()
-		log.Printf("[s-dw] post-load settle %dms for session %s", m.PostLoadSettleMs, sid)
+	cancel()
+	log.Printf("[s-dw] loadgen stopped at ready for session %s", sid)
 
-		snap, err := FetchState(m.WarmupURL)
-		if err != nil {
-			return out, err
-		}
-		out.ShadowCountAtProbe = snap.Warmkit.ShadowCount
-		out.WarmkitState = string(snap.Warmkit.State)
-		log.Printf("[s-dw] pre-probe state session=%s shadowCount=%d warmkit=%s",
-			sid, out.ShadowCountAtProbe, out.WarmkitState)
-		return out, nil
-	}, true)
+	loadErr := <-errCh
+	out.LoadgenDurationMs = time.Since(loadStart).Milliseconds()
+	if loadErr == nil {
+		log.Printf("[s-dw] loadgen completed for session %s in %dms", sid, out.LoadgenDurationMs)
+	}
+	if loadErr != nil && !errors.Is(loadErr, context.Canceled) && !errors.Is(loadErr, context.DeadlineExceeded) {
+		return out, loadErr
+	}
+	if err := coord.CompleteSession(m.CoordURL, sid); err != nil {
+		return out, err
+	}
+	log.Printf("[s-dw] session %s completed; mirror disabled", sid)
+
+	if err := cold.WaitReady(m.WarmupURL, 120*time.Second); err != nil {
+		return out, err
+	}
+	m.PostLoadSettle()
+	log.Printf("[s-dw] post-load settle %dms for session %s", m.PostLoadSettleMs, sid)
+
+	snap, err := FetchState(m.WarmupURL)
+	if err != nil {
+		return out, err
+	}
+	out.ShadowCountAtProbe = snap.Warmkit.ShadowCount
+	out.WarmkitState = string(snap.Warmkit.State)
+	log.Printf("[s-dw] pre-probe state session=%s shadowCount=%d warmkit=%s",
+		sid, out.ShadowCountAtProbe, out.WarmkitState)
+	return out, nil
 }
 
 type overheadSide struct {
@@ -343,6 +374,64 @@ func runOverheadAttempt(ctx context.Context, m profile.Manifest, side overheadSi
 	}, nil
 }
 
+// runAttempt executes one cold measurement: reset → warmup → state check → probe.
+// Hard failures (reset, warmup) return an error; soft failures (state fetch,
+// invalid pre-probe state, probe error) return ok=false and the caller retries.
+func runAttempt(m profile.Manifest, name string, warmup func(context.Context) (WarmupOutcome, error), trackReady bool, attempt, cycle, runIndex int) (RunRecord, bool, error) {
+	if err := cold.ResetWarmup(m.WarmupURL); err != nil {
+		return RunRecord{}, false, err
+	}
+	time.Sleep(200 * time.Millisecond)
+	m.Cooldown()
+	runCtx := context.Background()
+	warmupOut, err := warmup(runCtx)
+	if err != nil {
+		return RunRecord{}, false, err
+	}
+	readyOK := false
+	if trackReady {
+		readyOK = readyzOK(m.WarmupURL)
+	}
+	snap, err := FetchState(m.WarmupURL)
+	if err != nil {
+		log.Printf("[%s] attempt %d: state fetch failed: %v", name, attempt, err)
+		return RunRecord{}, false, nil
+	}
+	if !ValidPreProbe(name, snap, readyOK) {
+		log.Printf("[%s] attempt %d: invalid pre-probe state (readyOk=%v indexCold=%v)",
+			name, attempt, readyOK, snap.Workload.IndexCold)
+		return RunRecord{}, false, nil
+	}
+	samples, err := probe.TSeries(m.WarmupURL, m.Profile, m.ProbeRequests)
+	if err != nil {
+		log.Printf("[%s] attempt %d: probe failed: %v", name, attempt, err)
+		return RunRecord{}, false, nil
+	}
+	s := samples[0]
+	rec := RunRecord{
+		RunIndex:           runIndex,
+		Attempt:            attempt,
+		Cycle:              cycle,
+		Probe:              s,
+		Series:             samples,
+		State:              snap,
+		ReadyOK:            readyOK,
+		SessionID:          warmupOut.SessionID,
+		ShadowCountAtProbe: warmupOut.ShadowCountAtProbe,
+		PostLoadSettleMs:   warmupOut.PostLoadSettleMs,
+		LoadgenDurationMs:  warmupOut.LoadgenDurationMs,
+	}
+	if !warmupOut.SessionReadyAt.IsZero() {
+		rec.SessionReadyAt = warmupOut.SessionReadyAt.Format(time.RFC3339)
+	}
+	if warmupOut.WarmkitState != "" {
+		rec.Warmkit = warmkit.State(warmupOut.WarmkitState)
+	} else if snap.Warmkit.State != "" {
+		rec.Warmkit = snap.Warmkit.State
+	}
+	return rec, true, nil
+}
+
 func runIndependent(m profile.Manifest, name string, warmup func(context.Context) (WarmupOutcome, error), trackReady bool) (Result, error) {
 	records := make([]RunRecord, 0, m.MaxRuns)
 	values := make([]float64, 0, m.MaxRuns)
@@ -357,60 +446,17 @@ func runIndependent(m profile.Manifest, name string, warmup func(context.Context
 
 	for attempt := 1; attempt <= maxAttempts && len(records) < maxValid; attempt++ {
 		tracker.LogRunStart(len(records), attempt)
-		if err := cold.ResetWarmup(m.WarmupURL); err != nil {
-			return Result{}, err
-		}
-		time.Sleep(200 * time.Millisecond)
-		m.Cooldown()
-		runCtx := context.Background()
-		warmupOut, err := warmup(runCtx)
+		rec, ok, err := runAttempt(m, name, warmup, trackReady, attempt, 0, len(records)+1)
 		if err != nil {
 			return Result{}, err
 		}
-		readyOK := false
-		if trackReady {
-			readyOK = readyzOK(m.WarmupURL)
-		}
-		snap, err := FetchState(m.WarmupURL)
-		if err != nil {
-			log.Printf("[%s] attempt %d: state fetch failed: %v", name, attempt, err)
+		if !ok {
 			continue
-		}
-		if !ValidPreProbe(name, snap, readyOK) {
-			log.Printf("[%s] attempt %d: invalid pre-probe state (readyOk=%v indexCold=%v)",
-				name, attempt, readyOK, snap.Workload.IndexCold)
-			continue
-		}
-		samples, err := probe.TSeries(m.WarmupURL, m.Profile, m.ProbeRequests)
-		if err != nil {
-			log.Printf("[%s] attempt %d: probe failed: %v", name, attempt, err)
-			continue
-		}
-		s := samples[0]
-		rec := RunRecord{
-			RunIndex:           len(records) + 1,
-			Attempt:            attempt,
-			Probe:              s,
-			Series:             samples,
-			State:              snap,
-			ReadyOK:            readyOK,
-			SessionID:          warmupOut.SessionID,
-			ShadowCountAtProbe: warmupOut.ShadowCountAtProbe,
-			PostLoadSettleMs:   warmupOut.PostLoadSettleMs,
-			LoadgenDurationMs:  warmupOut.LoadgenDurationMs,
-		}
-		if !warmupOut.SessionReadyAt.IsZero() {
-			rec.SessionReadyAt = warmupOut.SessionReadyAt.Format(time.RFC3339)
-		}
-		if warmupOut.WarmkitState != "" {
-			rec.Warmkit = warmkit.State(warmupOut.WarmkitState)
-		} else if snap.Warmkit.State != "" {
-			rec.Warmkit = snap.Warmkit.State
 		}
 		records = append(records, rec)
-		values = append(values, float64(s.WorkloadNs))
-		e2e = append(e2e, float64(s.E2ENs))
-		tracker.LogRunDone(len(records), s.WorkloadNs, s.E2ENs, warmupOut.ShadowCountAtProbe)
+		values = append(values, float64(rec.Probe.WorkloadNs))
+		e2e = append(e2e, float64(rec.Probe.E2ENs))
+		tracker.LogRunDone(len(records), rec.Probe.WorkloadNs, rec.Probe.E2ENs, rec.ShadowCountAtProbe)
 		m.Cooldown()
 
 		if len(records) >= m.Runs {
@@ -426,6 +472,95 @@ func runIndependent(m profile.Manifest, name string, warmup func(context.Context
 	}
 	res := buildResult(name, records, values, e2e, m)
 	return res, nil
+}
+
+type interleaveState struct {
+	name       string
+	warmup     func(context.Context) (WarmupOutcome, error)
+	trackReady bool
+	records    []RunRecord
+	values     []float64
+	e2e        []float64
+	attempts   int
+}
+
+// RunInterleaved runs cold scenarios round-robin: one attempt per scenario per
+// cycle, so slow host windows spread across scenarios instead of covering a
+// whole block. Stopping rules per scenario match runIndependent.
+func RunInterleaved(ctx context.Context, m profile.Manifest, names []string) ([]Result, error) {
+	states := make([]*interleaveState, 0, len(names))
+	for _, name := range names {
+		warmup, trackReady, err := warmupFor(name, m)
+		if err != nil {
+			return nil, err
+		}
+		states = append(states, &interleaveState{
+			name:       name,
+			warmup:     warmup,
+			trackReady: trackReady,
+			records:    make([]RunRecord, 0, m.MaxRuns),
+			values:     make([]float64, 0, m.MaxRuns),
+			e2e:        make([]float64, 0, m.MaxRuns),
+		})
+	}
+	maxValid := m.Runs
+	if m.ProfileOnHighCV {
+		maxValid = m.MaxRuns
+	}
+	maxAttempts := m.MaxAttempts()
+	log.Printf("[interleave] cycling %d scenarios | target=%d max=%d valid runs each, max %d attempts each",
+		len(states), m.Runs, maxValid, maxAttempts)
+
+	needsMore := func(s *interleaveState) bool {
+		if s.attempts >= maxAttempts || len(s.records) >= maxValid {
+			return false
+		}
+		if len(s.records) < m.Runs {
+			return true
+		}
+		if !m.ProfileOnHighCV {
+			return false
+		}
+		return !buildResult(s.name, s.records, s.values, s.e2e, m).CVPass
+	}
+
+	for cycle := 1; ; cycle++ {
+		active := false
+		for _, s := range states {
+			if !needsMore(s) {
+				continue
+			}
+			active = true
+			s.attempts++
+			log.Printf("[interleave] cycle %d | %s attempt %d (%d valid so far)",
+				cycle, s.name, s.attempts, len(s.records))
+			rec, ok, err := runAttempt(m, s.name, s.warmup, s.trackReady, s.attempts, cycle, len(s.records)+1)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue
+			}
+			s.records = append(s.records, rec)
+			s.values = append(s.values, float64(rec.Probe.WorkloadNs))
+			s.e2e = append(s.e2e, float64(rec.Probe.E2ENs))
+			log.Printf("[interleave] cycle %d | %s run %d: workload=%dµs e2e=%dµs",
+				cycle, s.name, len(s.records), rec.Probe.WorkloadNs/1000, rec.Probe.E2ENs/1000)
+			m.Cooldown()
+		}
+		if !active {
+			break
+		}
+	}
+
+	results := make([]Result, 0, len(states))
+	for _, s := range states {
+		if len(s.records) == 0 {
+			return nil, fmt.Errorf("[%s] no valid runs after %d attempts", s.name, s.attempts)
+		}
+		results = append(results, buildResult(s.name, s.records, s.values, s.e2e, m))
+	}
+	return results, nil
 }
 
 func buildResult(name string, records []RunRecord, values, e2e []float64, m profile.Manifest) Result {

@@ -18,7 +18,7 @@ import (
 func main() {
 	runtime.GOMAXPROCS(1)
 	if len(os.Args) < 2 {
-		log.Fatal("usage: bench run [--scenarios LIST] | bench run <scenario> | bench report --in <dir>")
+		log.Fatal("usage: bench run [--scenarios LIST] [--interleave] | bench run <scenario> | bench report --in <dir>")
 	}
 	switch os.Args[1] {
 	case "run":
@@ -34,6 +34,7 @@ func runCmd(args []string) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	scenariosFlag := fs.String("scenarios", "", "comma-separated scenarios: s0-control,s-ref,s-dw,overhead,all")
 	out := fs.String("out", "results", "output directory")
+	interleave := fs.Bool("interleave", false, "run s0-control/s-ref/s-dw round-robin instead of scenario blocks")
 	target := fs.String("target-instance", "", "override warmup instance id")
 	active := fs.String("active-instance", "", "override active instance id")
 	ready := fs.Int("ready-after", 0, "override ready-after shadow count")
@@ -63,7 +64,7 @@ func runCmd(args []string) {
 	progress.LogPlan(selected, progress.EstimateTotalSec(m, selected))
 
 	ctx := context.Background()
-	results, hypo, err := runScenarios(ctx, m, selected)
+	results, hypo, err := runScenarios(ctx, m, selected, *interleave)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -118,12 +119,42 @@ func normalizeScenario(name string) string {
 	}
 }
 
-func runScenarios(ctx context.Context, m profile.Manifest, names []string) ([]experiment.Result, map[string]string, error) {
+func runScenarios(ctx context.Context, m profile.Manifest, names []string, interleave bool) ([]experiment.Result, map[string]string, error) {
 	var results []experiment.Result
 	hypo := map[string]string{}
 
 	var s0, sRef, sDw experiment.Result
 	ranS0, ranSRef, ranSDw := false, false, false
+
+	if interleave {
+		coldNames := make([]string, 0, len(names))
+		remaining := make([]string, 0, len(names))
+		for _, name := range names {
+			if name == "overhead" {
+				remaining = append(remaining, name)
+			} else {
+				coldNames = append(coldNames, name)
+			}
+		}
+		if len(coldNames) > 1 {
+			res, err := experiment.RunInterleaved(ctx, m, coldNames)
+			if err != nil {
+				return nil, nil, err
+			}
+			for _, r := range res {
+				switch r.Scenario {
+				case "s0-control":
+					s0, ranS0 = r, true
+				case "s-ref":
+					sRef, ranSRef = r, true
+				case "s-dw":
+					sDw, ranSDw = r, true
+				}
+				results = append(results, r)
+			}
+			names = remaining
+		}
+	}
 
 	for _, name := range names {
 		switch name {
