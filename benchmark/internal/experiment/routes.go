@@ -237,7 +237,9 @@ func RunFailureScenario(ctx context.Context, m profile.Manifest, scenario string
 	}
 	res.Route = route
 	res.Clients = m.Clients
-	res.PauseSec = m.ZKPauseSec
+	if strings.HasPrefix(scenario, "fail-zk") {
+		res.PauseSec = m.ZKPauseSec
+	}
 
 	execs, closers, err := buildExecutors(ctx, m, route)
 	if err != nil {
