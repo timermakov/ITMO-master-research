@@ -255,7 +255,7 @@ func RunFailureScenario(ctx context.Context, m profile.Manifest, scenario string
 
 	failAt := loadStart.Add(10 * time.Second)
 	recoverAt := failAt.Add(10 * time.Second)
-	if scenario == "fail-zk" {
+	if strings.HasPrefix(scenario, "fail-zk") {
 		recoverAt = failAt.Add(time.Duration(m.ZKPauseSec) * time.Second)
 	}
 	endAt := recoverAt.Add(10 * time.Second)
@@ -322,7 +322,7 @@ func RunFailureScenario(ctx context.Context, m profile.Manifest, scenario string
 		res.ErrorShareDuring = float64(res.FailDuring) / float64(total)
 	}
 
-	if scenario == "fail-zk" && m.ZKPauseSec >= 35 {
+	if strings.HasPrefix(scenario, "fail-zk") && m.ZKPauseSec >= 35 {
 		res.RecoveryDetail += recoverStackAfterZKLoss()
 	}
 	log.Printf("[%s] ok before/during/after: %d/%d/%d, errors: %d/%d/%d",
@@ -355,7 +355,7 @@ func injectFault(scenario string, m profile.Manifest, victimCancel context.Cance
 	case "fail-client-p", "fail-client-c":
 		victimCancel()
 		return nil
-	case "fail-zk":
+	case "fail-zk-p", "fail-zk-c":
 		return docker("pause", m.ZKContainer)
 	default:
 		return fmt.Errorf("unknown failure scenario %q", scenario)
@@ -367,7 +367,7 @@ func recoverFault(scenario string, m profile.Manifest) string {
 	switch scenario {
 	case "fail-proxy":
 		err = docker("start", m.ProxyContainer)
-	case "fail-zk":
+	case "fail-zk-p", "fail-zk-c":
 		err = docker("unpause", m.ZKContainer)
 	}
 	if err != nil {
