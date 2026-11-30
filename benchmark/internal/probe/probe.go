@@ -48,3 +48,19 @@ func TFirst(baseURL string, p warmkit.WorkloadProfile) (Sample, error) {
 	}
 	return Sample{WorkloadNs: workload, E2ENs: e2e}, nil
 }
+
+// TSeries issues k sequential non-shadow GET /work requests; first is T_first.
+func TSeries(baseURL string, p warmkit.WorkloadProfile, k int) ([]Sample, error) {
+	if k < 1 {
+		k = 1
+	}
+	out := make([]Sample, 0, k)
+	for i := 0; i < k; i++ {
+		s, err := TFirst(baseURL, p)
+		if err != nil {
+			return out, err
+		}
+		out = append(out, s)
+	}
+	return out, nil
+}

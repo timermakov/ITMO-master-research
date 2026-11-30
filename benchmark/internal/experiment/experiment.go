@@ -22,18 +22,19 @@ import (
 
 // RunRecord is one independent cold measurement.
 type RunRecord struct {
-	RunIndex           int           `json:"runIndex"`
-	Attempt            int           `json:"attempt,omitempty"`
-	Probe              probe.Sample  `json:"probe"`
-	State              StateSnapshot `json:"state,omitempty"`
-	Warmkit            warmkit.State `json:"warmkitState,omitempty"`
-	ReadyOK            bool          `json:"readyOk,omitempty"`
-	SessionID          string        `json:"sessionId,omitempty"`
-	ShadowCountAtProbe int64         `json:"shadowCountAtProbe,omitempty"`
-	PostLoadSettleMs   int           `json:"postLoadSettleMs,omitempty"`
-	LoadgenDurationMs  int64         `json:"loadgenDurationMs,omitempty"`
-	SessionReadyAt     string        `json:"sessionReadyAt,omitempty"`
-	Invalidated        bool          `json:"invalidated,omitempty"`
+	RunIndex           int            `json:"runIndex"`
+	Attempt            int            `json:"attempt,omitempty"`
+	Probe              probe.Sample   `json:"probe"`
+	Series             []probe.Sample `json:"series,omitempty"`
+	State              StateSnapshot  `json:"state,omitempty"`
+	Warmkit            warmkit.State  `json:"warmkitState,omitempty"`
+	ReadyOK            bool           `json:"readyOk,omitempty"`
+	SessionID          string         `json:"sessionId,omitempty"`
+	ShadowCountAtProbe int64          `json:"shadowCountAtProbe,omitempty"`
+	PostLoadSettleMs   int            `json:"postLoadSettleMs,omitempty"`
+	LoadgenDurationMs  int64          `json:"loadgenDurationMs,omitempty"`
+	SessionReadyAt     string         `json:"sessionReadyAt,omitempty"`
+	Invalidated        bool           `json:"invalidated,omitempty"`
 }
 
 // WarmupOutcome carries optional per-run metadata from the warmup phase.
@@ -380,15 +381,17 @@ func runIndependent(m profile.Manifest, name string, warmup func(context.Context
 				name, attempt, readyOK, snap.Workload.IndexCold)
 			continue
 		}
-		s, err := probe.TFirst(m.WarmupURL, m.Profile)
+		samples, err := probe.TSeries(m.WarmupURL, m.Profile, m.ProbeRequests)
 		if err != nil {
 			log.Printf("[%s] attempt %d: probe failed: %v", name, attempt, err)
 			continue
 		}
+		s := samples[0]
 		rec := RunRecord{
 			RunIndex:           len(records) + 1,
 			Attempt:            attempt,
 			Probe:              s,
+			Series:             samples,
 			State:              snap,
 			ReadyOK:            readyOK,
 			SessionID:          warmupOut.SessionID,
@@ -539,11 +542,17 @@ func h4Observed(r Result) float64 {
 // EvaluateHypotheses compares scenario medians for H1/H2/H3 notes.
 func EvaluateHypotheses(s0, sRef, sDw Result) map[string]string {
 	notes := map[string]string{}
-	if sDw.Summary.P50 <= s0.Summary.P50/2 {
+	excessS0 := s0.Summary.P50 - sRef.Summary.P50
+	excessDw := sDw.Summary.P50 - sRef.Summary.P50
+	switch {
+	case excessS0 <= 0:
+		notes["H1"] = "invalid"
+	case excessDw <= excessS0/2:
 		notes["H1"] = "pass"
-	} else {
+	default:
 		notes["H1"] = "fail"
 	}
+	notes["H1_excess"] = fmt.Sprintf("excessS0=%.1fµs excessDw=%.1fµs", excessS0/1000, excessDw/1000)
 	if sDw.Summary.P50 <= sRef.Summary.P50*2.0 {
 		notes["H2"] = "pass"
 	} else {

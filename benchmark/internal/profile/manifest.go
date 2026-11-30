@@ -64,6 +64,7 @@ type Manifest struct {
 	CVThresholdSDw   float64                 `json:"cvThresholdSDw"`
 	CooldownMs       int                     `json:"cooldownMs"`
 	PostLoadSettleMs int                     `json:"postLoadSettleMs"`
+	ProbeRequests    int                     `json:"probeRequests"`
 	EnvProfileName   string                  `json:"envProfileName,omitempty"`
 	TargetInst       string                  `json:"targetInstanceId"`
 	ActiveInst       string                  `json:"activeInstanceId"`
@@ -163,6 +164,12 @@ func LoadFromEnv() (Manifest, error) {
 	}
 	if m.CooldownMs, err = envcfg.RequiredInt("DWSS_BENCH_COOLDOWN_MS"); err != nil {
 		return m, err
+	}
+	if m.ProbeRequests, err = envcfg.OptionalInt("DWSS_BENCH_PROBE_REQUESTS", 1); err != nil {
+		return m, err
+	}
+	if m.ProbeRequests < 1 {
+		return m, fmt.Errorf("DWSS_BENCH_PROBE_REQUESTS must be >= 1")
 	}
 	if m.PostLoadSettleMs, err = envcfg.OptionalInt("DWSS_BENCH_POST_LOAD_SETTLE_MS", 3000); err != nil {
 		return m, err
