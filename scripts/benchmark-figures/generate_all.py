@@ -22,6 +22,8 @@ import fig04_cv as f04
 import fig05_h4_p95 as f05
 import fig06_h4_blocks as f06
 import fig07_load_profile as f07
+import fig08_warmup_curve as f08
+import fig09_nir2_vs_nir3 as f09
 from common.data import project_root
 
 
@@ -94,6 +96,8 @@ def main() -> int:
         "fig02_tfirst_runs",
         "fig03_hypotheses_h1_h2",
         "fig04_cv_scenarios",
+        "fig08_warmup_curve",
+        "fig09_nir2_vs_nir3",
     ]
 
     print(f"Источник: {full_path}")
@@ -102,6 +106,8 @@ def main() -> int:
     f03.plot(out_dir, full_path)
     f04.plot(out_dir, full_path)
     f07.plot(out_dir, full_path)
+    f08.plot(out_dir, full_path)
+    f09.plot(out_dir, full_path)
 
     if overhead_path.is_file():
         print(f"Источник overhead: {overhead_path}")

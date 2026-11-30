@@ -26,3 +26,4 @@ figures_*/*
 !figures/*_caption.txt
 figures_tmp/
 .DS_Store
+.profiler-tools/

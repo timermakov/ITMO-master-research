@@ -16,7 +16,7 @@ import (
 	"github.com/itmo-vkr/dwss/warmkit"
 )
 
-const ProtocolVersion = "2"
+const ProtocolVersion = "3"
 
 const minRuns = 5
 
@@ -64,6 +64,7 @@ type Manifest struct {
 	CVThresholdSDw   float64                 `json:"cvThresholdSDw"`
 	CooldownMs       int                     `json:"cooldownMs"`
 	PostLoadSettleMs int                     `json:"postLoadSettleMs"`
+	ProbeRequests    int                     `json:"probeRequests"`
 	EnvProfileName   string                  `json:"envProfileName,omitempty"`
 	TargetInst       string                  `json:"targetInstanceId"`
 	ActiveInst       string                  `json:"activeInstanceId"`
@@ -138,8 +139,8 @@ func LoadFromEnv() (Manifest, error) {
 	if m.H4MaxRuns < m.H4Runs {
 		return m, fmt.Errorf("DWSS_BENCH_H4_MAX_RUNS=%d must be >= DWSS_BENCH_H4_RUNS=%d", m.H4MaxRuns, m.H4Runs)
 	}
-	if m.RampUpSec < 1 {
-		return m, fmt.Errorf("DWSS_BENCH_RAMP_UP_SEC must be >= 1")
+	if m.RampUpSec < 0 {
+		return m, fmt.Errorf("DWSS_BENCH_RAMP_UP_SEC must be >= 0")
 	}
 	if m.SteadySec < 5 {
 		return m, fmt.Errorf("DWSS_BENCH_STEADY_SEC must be >= 5 (steady phase for metrics)")
@@ -163,6 +164,12 @@ func LoadFromEnv() (Manifest, error) {
 	}
 	if m.CooldownMs, err = envcfg.RequiredInt("DWSS_BENCH_COOLDOWN_MS"); err != nil {
 		return m, err
+	}
+	if m.ProbeRequests, err = envcfg.OptionalInt("DWSS_BENCH_PROBE_REQUESTS", 1); err != nil {
+		return m, err
+	}
+	if m.ProbeRequests < 1 {
+		return m, fmt.Errorf("DWSS_BENCH_PROBE_REQUESTS must be >= 1")
 	}
 	if m.PostLoadSettleMs, err = envcfg.OptionalInt("DWSS_BENCH_POST_LOAD_SETTLE_MS", 3000); err != nil {
 		return m, err
