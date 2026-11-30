@@ -1,0 +1,414 @@
+package experiment
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"net/url"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/itmo-vkr/dwss/benchmark/internal/cold"
+	"github.com/itmo-vkr/dwss/benchmark/internal/coord"
+	"github.com/itmo-vkr/dwss/benchmark/internal/probe"
+	"github.com/itmo-vkr/dwss/benchmark/internal/profile"
+	"github.com/itmo-vkr/dwss/benchmark/internal/routes"
+)
+
+// RouteResult is the outcome of one route scenario run (route-p or route-c).
+type RouteResult struct {
+	Scenario           string         `json:"scenario"`
+	Route              string         `json:"route"`
+	Clients            int            `json:"clients"`
+	SessionID          string         `json:"sessionId"`
+	TReadyMs           int64          `json:"tReadyMs"`
+	LoadgenDurationMs  int64          `json:"loadgenDurationMs"`
+	RequestsOK         int64          `json:"requestsOk"`
+	RequestsFailed     int64          `json:"requestsFailed"`
+	ErrorShare         float64        `json:"errorShare"`
+	P50Ns              int64          `json:"p50Ns"`
+	P95Ns              int64          `json:"p95Ns"`
+	P99Ns              int64          `json:"p99Ns"`
+	ShadowCountAtProbe int64          `json:"shadowCountAtProbe"`
+	ShadowExpected     float64        `json:"shadowExpected"`
+	ShadowFidelity     float64        `json:"shadowFidelity"`
+	TFirstNs           int64          `json:"tFirstNs"`
+	Series             []probe.Sample `json:"series,omitempty"`
+}
+
+// FailureResult is the outcome of one failure scenario (fail-*).
+type FailureResult struct {
+	Scenario          string  `json:"scenario"`
+	Route             string  `json:"route"`
+	Clients           int     `json:"clients"`
+	PauseSec          int     `json:"pauseSec,omitempty"`
+	OKBefore          int64   `json:"okBefore"`
+	FailBefore        int64   `json:"failBefore"`
+	OKDuring          int64   `json:"okDuring"`
+	FailDuring        int64   `json:"failDuring"`
+	OKAfter           int64   `json:"okAfter"`
+	FailAfter         int64   `json:"failAfter"`
+	ErrorShareDuring  float64 `json:"errorShareDuring"`
+	Recovered         bool    `json:"recovered"`
+	RecoveryDetail    string  `json:"recoveryDetail,omitempty"`
+	LoadgenDurationMs int64   `json:"loadgenDurationMs"`
+}
+
+// RunRouteScenario measures one mirroring route: reset, warmup session with load
+// driven over the route by m.Clients clients, then T_first probe series.
+func RunRouteScenario(ctx context.Context, m profile.Manifest, route string) (RouteResult, error) {
+	res := RouteResult{Scenario: "route-" + route, Route: route, Clients: m.Clients}
+	if err := cold.ResetWarmup(m.WarmupURL); err != nil {
+		return res, err
+	}
+	time.Sleep(200 * time.Millisecond)
+	m.Cooldown()
+	if err := coord.BaselineMirror(m.CoordURL, m.ActiveInst); err != nil {
+		return res, err
+	}
+
+	execs, closers, err := buildExecutors(ctx, m, route)
+	if err != nil {
+		return res, err
+	}
+	defer func() {
+		for _, cl := range closers {
+			cl()
+		}
+	}()
+
+	sid, err := coord.StartSession(m.CoordURL, m.TargetInst, m.ActiveInst, m.ReadyAfter)
+	if err != nil {
+		return res, err
+	}
+	res.SessionID = sid
+	sessionStart := time.Now()
+	log.Printf("[%s] session %s started; clients=%d rps=%d", res.Scenario, sid, m.Clients, m.RPS)
+
+	rec := routes.NewRecorder()
+	path := fmt.Sprintf("/work?seed=%d&samples=%d", m.Seed, m.Samples)
+	loadCtx, cancel := context.WithTimeout(ctx, time.Duration(m.TotalLoadSec()+90)*time.Second)
+	done := make(chan struct{})
+	go func() {
+		routes.RunWorkers(loadCtx, execs, path, m.RPS, rec)
+		close(done)
+	}()
+
+	if err := coord.WaitSessionHolding(m.CoordURL, sid, m.TotalLoadSec()+60); err != nil {
+		cancel()
+		<-done
+		return res, err
+	}
+	res.TReadyMs = time.Since(sessionStart).Milliseconds()
+	log.Printf("[%s] session %s holding at %dms", res.Scenario, sid, res.TReadyMs)
+
+	cancel()
+	<-done
+	res.LoadgenDurationMs = time.Since(sessionStart).Milliseconds()
+
+	if err := coord.CompleteSession(m.CoordURL, sid); err != nil {
+		return res, err
+	}
+	if err := cold.WaitReady(m.WarmupURL, 120*time.Second); err != nil {
+		return res, err
+	}
+	m.PostLoadSettle()
+
+	res.RequestsOK, res.RequestsFailed = rec.Totals()
+	total := res.RequestsOK + res.RequestsFailed
+	if total > 0 {
+		res.ErrorShare = float64(res.RequestsFailed) / float64(total)
+	}
+	res.P50Ns, res.P95Ns, res.P99Ns = rec.Percentiles()
+
+	snap, err := FetchState(m.WarmupURL)
+	if err != nil {
+		return res, err
+	}
+	res.ShadowCountAtProbe = snap.Warmkit.ShadowCount
+	res.ShadowExpected = expectedShadows(m.RampSteps, m.RampIntervalSec, m.RPS, float64(res.LoadgenDurationMs)/1000)
+	if res.ShadowExpected > 0 {
+		res.ShadowFidelity = float64(res.ShadowCountAtProbe) / res.ShadowExpected
+	}
+
+	samples, err := probe.TSeries(m.WarmupURL, m.Profile, m.ProbeRequests)
+	if err != nil {
+		return res, err
+	}
+	res.Series = samples
+	res.TFirstNs = samples[0].WorkloadNs
+	log.Printf("[%s] done: tReady=%dms tFirst=%dµs ok=%d fail=%d shadow=%d/%.0f (fidelity %.2f)",
+		res.Scenario, res.TReadyMs, res.TFirstNs/1000, res.RequestsOK, res.RequestsFailed,
+		res.ShadowCountAtProbe, res.ShadowExpected, res.ShadowFidelity)
+	return res, nil
+}
+
+func buildExecutors(ctx context.Context, m profile.Manifest, route string) ([]routes.Executor, []func(), error) {
+	switch route {
+	case "p":
+		execs := make([]routes.Executor, 0, m.Clients)
+		for i := 0; i < m.Clients; i++ {
+			execs = append(execs, routes.NewProxyExecutor(m.ProxyURL))
+		}
+		return execs, nil, nil
+	case "c":
+		execs, closers, err := routes.BuildClientExecutors(ctx, m.ZKEndpoints, m.ServiceName, m.Clients, resolveFromManifest(m))
+		if err != nil {
+			return nil, nil, err
+		}
+		return execs, closers, nil
+	default:
+		return nil, nil, fmt.Errorf("unknown route %q", route)
+	}
+}
+
+// resolveFromManifest maps cluster-internal instance addresses to host-reachable
+// ones using the manifest URLs (the bench runs outside the compose network).
+func resolveFromManifest(m profile.Manifest) func(string) string {
+	mapping := map[string]string{}
+	if host := hostOf(m.ActiveURL); host != "" {
+		mapping["loaded-service-active:8080"] = host
+	}
+	if host := hostOf(m.WarmupURL); host != "" {
+		mapping["loaded-service-warmup:8081"] = host
+	}
+	return func(addr string) string {
+		if h, ok := mapping[addr]; ok {
+			return h
+		}
+		return addr
+	}
+}
+
+func hostOf(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return u.Host
+}
+
+// expectedShadows integrates the coordinator ramp: each step lasts intervalSec,
+// the last step holds until elapsed.
+func expectedShadows(steps string, intervalSec, rps int, elapsedSec float64) float64 {
+	parts := strings.Split(steps, ",")
+	ratios := make([]float64, 0, len(parts))
+	for _, p := range parts {
+		v, err := strconv.ParseFloat(strings.TrimSpace(p), 64)
+		if err != nil {
+			return 0
+		}
+		ratios = append(ratios, v)
+	}
+	if len(ratios) == 0 || intervalSec <= 0 || rps <= 0 {
+		return 0
+	}
+	interval := float64(intervalSec)
+	var expected float64
+	t := elapsedSec
+	for _, r := range ratios {
+		if t <= 0 {
+			break
+		}
+		d := interval
+		if t < d {
+			d = t
+		}
+		expected += float64(rps) * r * d
+		t -= interval
+	}
+	if t > 0 {
+		expected += float64(rps) * ratios[len(ratios)-1] * t
+	}
+	return expected
+}
+
+// RunFailureScenario measures route behavior across a failure window:
+// 10 s of load, fault injection, recovery, 10 s of post-fault load.
+func RunFailureScenario(ctx context.Context, m profile.Manifest, scenario string) (FailureResult, error) {
+	res := FailureResult{Scenario: scenario}
+	route, err := failureRoute(scenario)
+	if err != nil {
+		return res, err
+	}
+	res.Route = route
+	res.Clients = m.Clients
+	res.PauseSec = m.ZKPauseSec
+
+	execs, closers, err := buildExecutors(ctx, m, route)
+	if err != nil {
+		return res, err
+	}
+	defer func() {
+		for _, cl := range closers {
+			cl()
+		}
+	}()
+
+	rec := routes.NewRecorder()
+	path := fmt.Sprintf("/work?seed=%d&samples=%d", m.Seed, m.Samples)
+	loadStart := time.Now()
+
+	failAt := loadStart.Add(10 * time.Second)
+	recoverAt := failAt.Add(10 * time.Second)
+	if scenario == "fail-zk" {
+		recoverAt = failAt.Add(time.Duration(m.ZKPauseSec) * time.Second)
+	}
+	endAt := recoverAt.Add(10 * time.Second)
+
+	loadCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	victimCtx, victimCancel := context.WithCancel(ctx)
+	go func() {
+		if scenario == "fail-client" && len(execs) > 1 {
+			survivors := execs[:len(execs)-1]
+			victim := execs[len(execs)-1:]
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				routes.RunWorkers(loadCtx, survivors, path, m.RPS*(len(execs)-1)/len(execs), rec)
+			}()
+			go func() {
+				defer wg.Done()
+				routes.RunWorkers(victimCtx, victim, path, m.RPS/len(execs), rec)
+			}()
+			wg.Wait()
+		} else {
+			routes.RunWorkers(loadCtx, execs, path, m.RPS, rec)
+		}
+		close(done)
+	}()
+
+	if !sleepUntil(ctx, failAt) {
+		cancel()
+		victimCancel()
+		<-done
+		return res, ctx.Err()
+	}
+	injectErr := injectFault(scenario, m, victimCancel)
+	if injectErr != nil {
+		cancel()
+		victimCancel()
+		<-done
+		return res, injectErr
+	}
+	log.Printf("[%s] fault injected at %s", scenario, time.Now().Format(time.RFC3339))
+
+	if !sleepUntil(ctx, recoverAt) {
+		cancel()
+		victimCancel()
+		<-done
+		return res, ctx.Err()
+	}
+	res.RecoveryDetail = recoverFault(scenario, m)
+	res.Recovered = res.RecoveryDetail == ""
+	log.Printf("[%s] recovery at %s: %s", scenario, time.Now().Format(time.RFC3339), res.RecoveryDetail)
+
+	sleepUntil(ctx, endAt)
+	cancel()
+	victimCancel()
+	<-done
+	res.LoadgenDurationMs = time.Since(loadStart).Milliseconds()
+
+	res.OKBefore, res.FailBefore = rec.Window(loadStart, failAt)
+	res.OKDuring, res.FailDuring = rec.Window(failAt, recoverAt)
+	res.OKAfter, res.FailAfter = rec.Window(recoverAt, endAt.Add(2*time.Second))
+	if total := res.OKDuring + res.FailDuring; total > 0 {
+		res.ErrorShareDuring = float64(res.FailDuring) / float64(total)
+	}
+
+	if scenario == "fail-zk" && m.ZKPauseSec >= 35 {
+		res.RecoveryDetail += recoverStackAfterZKLoss()
+	}
+	log.Printf("[%s] ok before/during/after: %d/%d/%d, errors: %d/%d/%d",
+		scenario, res.OKBefore, res.OKDuring, res.OKAfter, res.FailBefore, res.FailDuring, res.FailAfter)
+	return res, nil
+}
+
+func failureRoute(scenario string) (string, error) {
+	switch scenario {
+	case "fail-proxy":
+		return "p", nil
+	case "fail-client-p":
+		return "p", nil
+	case "fail-client-c":
+		return "c", nil
+	case "fail-zk-p":
+		return "p", nil
+	case "fail-zk-c":
+		return "c", nil
+	default:
+		return "", fmt.Errorf("unknown failure scenario %q", scenario)
+	}
+}
+
+// injectFault applies the failure: stop proxy, stop one client, or pause ZooKeeper.
+func injectFault(scenario string, m profile.Manifest, victimCancel context.CancelFunc) error {
+	switch scenario {
+	case "fail-proxy":
+		return docker("stop", m.ProxyContainer)
+	case "fail-client-p", "fail-client-c":
+		victimCancel()
+		return nil
+	case "fail-zk":
+		return docker("pause", m.ZKContainer)
+	default:
+		return fmt.Errorf("unknown failure scenario %q", scenario)
+	}
+}
+
+func recoverFault(scenario string, m profile.Manifest) string {
+	var err error
+	switch scenario {
+	case "fail-proxy":
+		err = docker("start", m.ProxyContainer)
+	case "fail-zk":
+		err = docker("unpause", m.ZKContainer)
+	}
+	if err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+// recoverStackAfterZKLoss restarts service containers whose ephemeral nodes died
+// with the ZK session timeout, then waits for the warmup instance to respond.
+func recoverStackAfterZKLoss() string {
+	names := os.Getenv("DWSS_BENCH_SERVICE_CONTAINERS")
+	if names == "" {
+		names = "deploy-loaded-service-active-1,deploy-loaded-service-warmup-1,deploy-mirror-proxy-1,deploy-warmup-coordinator-1"
+	}
+	for _, name := range strings.Split(names, ",") {
+		if err := docker("restart", strings.TrimSpace(name)); err != nil {
+			return fmt.Sprintf("; stack recovery failed at %s: %v", name, err)
+		}
+	}
+	return "; stack restarted after zk session loss"
+}
+
+func docker(args ...string) error {
+	cmd := exec.Command("docker", args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("docker %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func sleepUntil(ctx context.Context, t time.Time) bool {
+	d := time.Until(t)
+	if d <= 0 {
+		return true
+	}
+	select {
+	case <-time.After(d):
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
