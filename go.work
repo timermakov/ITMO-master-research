@@ -8,4 +8,5 @@ use (
 	./internal/envcfg
 	./internal/pprofserver
 	./warmkit
+	./clientroute
 )
