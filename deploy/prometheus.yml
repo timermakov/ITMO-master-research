@@ -1,0 +1,20 @@
+# Prometheus scrape config for the DWSS stand (НИР 3, этапы 3-5).
+# Запуск локально: prometheus --config.file=deploy/prometheus.yml
+# Метрики клиентской библиотеки (route C) публикуются процессом бенчмарка
+# через clientroute.MetricsHandler; порт задаётся при запуске.
+global:
+  scrape_interval: 5s
+  scrape_timeout: 3s
+
+scrape_configs:
+  - job_name: dwss-proxy
+    static_configs:
+      - targets: ["127.0.0.1:8090"]  # mirror-proxy /metrics
+
+  - job_name: dwss-warmup
+    static_configs:
+      - targets: ["127.0.0.1:8081"]  # loaded-service warmup /metrics (warmkit)
+
+  - job_name: dwss-clients
+    static_configs:
+      - targets: []  # порты клиентов route C добавляются при запуске серии
