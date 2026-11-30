@@ -1,0 +1,40 @@
+{
+  "generatedAt": "2026-11-30T08:58:15.119570+00:00",
+  "fullResults": "D:\\_ITMOStudy\\_Master\\VKR\\Projects\\results\\full-interleaved\\results.json",
+  "overheadResults": "D:\\_ITMOStudy\\_Master\\VKR\\Projects\\results\\h4\\results.json",
+  "sources": {
+    "full": {
+      "path": "D:\\_ITMOStudy\\_Master\\VKR\\Projects\\results\\full-interleaved\\results.json",
+      "sha256": "b89fea4e044db69570c7be2bfb8607bab4e886fbe2c8abc937c47f8573c0dc11",
+      "protocolVersion": "3",
+      "gitCommit": "c25a82f",
+      "startedAt": "2026-11-30T01:53:05.7918984Z",
+      "hypotheses": {
+        "H1": "pass",
+        "H1_excess": "excessS0=357.0µs excessDw=19.3µs",
+        "H2": "pass",
+        "H2_CI": "pass",
+        "H3": "pass"
+      }
+    },
+    "overhead": {
+      "path": "D:\\_ITMOStudy\\_Master\\VKR\\Projects\\results\\h4\\results.json",
+      "sha256": "7e62addbb184df85859ef15cb556ecc4a7e97288d6beccbc607f37446e7ecef8",
+      "protocolVersion": "2",
+      "gitCommit": "71623ee",
+      "startedAt": "2026-06-18T19:36:17.6676196Z",
+      "hypotheses": {
+        "H4": "pass"
+      }
+    }
+  },
+  "figures": [
+    "fig01_tfirst_p50",
+    "fig02_tfirst_runs",
+    "fig03_hypotheses_h1_h2",
+    "fig04_cv_scenarios",
+    "fig05_h4_p95",
+    "fig06_h4_blocks_timeseries",
+    "fig07_load_profile"
+  ]
+}
