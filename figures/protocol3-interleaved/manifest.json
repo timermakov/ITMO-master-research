@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-30T08:58:15.119570+00:00",
+  "generatedAt": "2026-11-30T09:34:28.979085+00:00",
   "fullResults": "D:\\_ITMOStudy\\_Master\\VKR\\Projects\\results\\full-interleaved\\results.json",
   "overheadResults": "D:\\_ITMOStudy\\_Master\\VKR\\Projects\\results\\h4\\results.json",
   "sources": {
@@ -33,6 +33,8 @@
     "fig02_tfirst_runs",
     "fig03_hypotheses_h1_h2",
     "fig04_cv_scenarios",
+    "fig08_warmup_curve",
+    "fig09_nir2_vs_nir3",
     "fig05_h4_p95",
     "fig06_h4_blocks_timeseries",
     "fig07_load_profile"
