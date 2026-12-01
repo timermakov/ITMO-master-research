@@ -28,6 +28,7 @@ type Engine interface {
 	State() State
 	Snapshot() MetricsSnapshot
 	ReadinessHandler() http.HandlerFunc
+	MetricsHandler() http.HandlerFunc
 	ShadowMiddleware(next http.Handler) http.Handler
 }
 

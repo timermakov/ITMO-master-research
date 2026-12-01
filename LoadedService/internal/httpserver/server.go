@@ -36,6 +36,7 @@ func New(addr, role string, log *slog.Logger, work *workload.Engine, wk warmkit.
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	if role == "warmup" && wk != nil {
 		mux.HandleFunc("GET /readyz", wk.ReadinessHandler())
+		mux.HandleFunc("GET /metrics", wk.MetricsHandler())
 	}
 	mux.HandleFunc("GET /work", s.handleWork)
 	mux.HandleFunc("POST /warmup", s.handleWarmup)

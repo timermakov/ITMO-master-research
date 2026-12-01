@@ -36,6 +36,23 @@ func WriteJSON(outDir string, manifest profile.Manifest, results []experiment.Re
 	return os.WriteFile(filepath.Join(outDir, "results.json"), b, 0o644)
 }
 
+// WriteRoutesJSON writes route comparison and failure scenario results.
+func WriteRoutesJSON(outDir string, manifest profile.Manifest, routes []experiment.RouteResult, failures []experiment.FailureResult) error {
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return err
+	}
+	payload := map[string]any{
+		"manifest": manifest,
+		"routes":   routes,
+		"failures": failures,
+	}
+	b, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(outDir, "routes.json"), b, 0o644)
+}
+
 // WriteMarkdown writes human-readable summary.
 func WriteMarkdown(outDir string, manifest profile.Manifest, results []experiment.Result, extra map[string]string) error {
 	if err := os.MkdirAll(outDir, 0o755); err != nil {

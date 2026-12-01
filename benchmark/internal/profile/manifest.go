@@ -65,6 +65,14 @@ type Manifest struct {
 	CooldownMs       int                     `json:"cooldownMs"`
 	PostLoadSettleMs int                     `json:"postLoadSettleMs"`
 	ProbeRequests    int                     `json:"probeRequests"`
+	Clients          int                     `json:"clients"`
+	ZKEndpoints      []string                `json:"zkEndpoints,omitempty"`
+	ServiceName      string                  `json:"serviceName,omitempty"`
+	RampSteps        string                  `json:"coordRampSteps,omitempty"`
+	RampIntervalSec  int                     `json:"coordRampIntervalSec,omitempty"`
+	ProxyContainer   string                  `json:"proxyContainer,omitempty"`
+	ZKContainer      string                  `json:"zkContainer,omitempty"`
+	ZKPauseSec       int                     `json:"zkPauseSec,omitempty"`
 	EnvProfileName   string                  `json:"envProfileName,omitempty"`
 	TargetInst       string                  `json:"targetInstanceId"`
 	ActiveInst       string                  `json:"activeInstanceId"`
@@ -170,6 +178,35 @@ func LoadFromEnv() (Manifest, error) {
 	}
 	if m.ProbeRequests < 1 {
 		return m, fmt.Errorf("DWSS_BENCH_PROBE_REQUESTS must be >= 1")
+	}
+	if m.Clients, err = envcfg.OptionalInt("DWSS_BENCH_CLIENTS", 1); err != nil {
+		return m, err
+	}
+	if m.Clients < 1 || m.Clients > 64 {
+		return m, fmt.Errorf("DWSS_BENCH_CLIENTS must be in [1, 64]")
+	}
+	zkEndpoints, err := optionalString("DWSS_BENCH_ZK_ENDPOINTS", "127.0.0.1:2181")
+	if err != nil {
+		return m, err
+	}
+	m.ZKEndpoints = strings.Split(zkEndpoints, ",")
+	if m.ServiceName, err = optionalString("DWSS_BENCH_SERVICE_NAME", "loaded-service"); err != nil {
+		return m, err
+	}
+	if m.RampSteps, err = optionalString("DWSS_BENCH_COORD_RAMP_STEPS", "0,0.05,0.15,0.35,0.60,1.0"); err != nil {
+		return m, err
+	}
+	if m.RampIntervalSec, err = envcfg.OptionalInt("DWSS_BENCH_COORD_RAMP_INTERVAL_SEC", 10); err != nil {
+		return m, err
+	}
+	if m.ProxyContainer, err = optionalString("DWSS_BENCH_PROXY_CONTAINER", "deploy-mirror-proxy-1"); err != nil {
+		return m, err
+	}
+	if m.ZKContainer, err = optionalString("DWSS_BENCH_ZK_CONTAINER", "deploy-zookeeper-1"); err != nil {
+		return m, err
+	}
+	if m.ZKPauseSec, err = envcfg.OptionalInt("DWSS_BENCH_ZK_PAUSE_SEC", 5); err != nil {
+		return m, err
 	}
 	if m.PostLoadSettleMs, err = envcfg.OptionalInt("DWSS_BENCH_POST_LOAD_SETTLE_MS", 3000); err != nil {
 		return m, err
