@@ -21,23 +21,26 @@ _LABELS = {"p": "Маршрут P", "c": "Маршрут C"}
 
 
 def _load(results_root: Path) -> dict:
+    # Каждая точка сетки измеряется тремя прогонами (grid-r{1..3}-c{N}), берутся медианы.
+    import statistics
     rows = {}
     for n in GRID:
-        path = results_root / f"clients-{n}" / "routes.json"
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        for r in payload["routes"]:
-            rows[(r["route"], n)] = [r]
-    for recheck in sorted(results_root.glob("recheck-2-*")):
-        payload = json.loads((recheck / "routes.json").read_text(encoding="utf-8"))
-        for r in payload["routes"]:
-            rows.setdefault((r["route"], 2), []).append(r)
-    import statistics
+        for rep in (1, 2, 3):
+            path = results_root / f"grid-r{rep}-c{n}" / "routes.json"
+            if not path.is_file():
+                continue
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            for r in payload["routes"]:
+                rows.setdefault((r["route"], n), []).append(r)
     out = {}
     for key, runs in rows.items():
         out[key] = {
+            "runs": len(runs),
             "tReadyMs": statistics.median(r["tReadyMs"] for r in runs),
+            "tFirstNs": statistics.median(r["tFirstNs"] for r in runs),
             "p99Ns": statistics.median(r["p99Ns"] for r in runs),
             "errorShare": statistics.median(r["errorShare"] for r in runs),
+            "shadowFidelity": statistics.median(r["shadowFidelity"] for r in runs),
         }
     return out
 
