@@ -26,8 +26,20 @@ def _load(results_root: Path) -> dict:
         path = results_root / f"clients-{n}" / "routes.json"
         payload = json.loads(path.read_text(encoding="utf-8"))
         for r in payload["routes"]:
-            rows[(r["route"], n)] = r
-    return rows
+            rows[(r["route"], n)] = [r]
+    for recheck in sorted(results_root.glob("recheck-2-*")):
+        payload = json.loads((recheck / "routes.json").read_text(encoding="utf-8"))
+        for r in payload["routes"]:
+            rows.setdefault((r["route"], 2), []).append(r)
+    import statistics
+    out = {}
+    for key, runs in rows.items():
+        out[key] = {
+            "tReadyMs": statistics.median(r["tReadyMs"] for r in runs),
+            "p99Ns": statistics.median(r["p99Ns"] for r in runs),
+            "errorShare": statistics.median(r["errorShare"] for r in runs),
+        }
+    return out
 
 
 def plot(out_dir: Path, results_root: Path | None = None) -> None:
