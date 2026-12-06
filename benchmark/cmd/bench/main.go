@@ -64,20 +64,27 @@ func runCmd(args []string) {
 	progress.LogPlan(selected, progress.EstimateTotalSec(m, selected))
 
 	ctx := context.Background()
-	results, hypo, err := runScenarios(ctx, m, selected, *interleave)
+	results, routeResults, failResults, hypo, err := runScenarios(ctx, m, selected, *interleave)
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	if err := report.WriteJSON(*out, m, results, hypo); err != nil {
-		log.Fatal(err)
+	if len(results) > 0 {
+		if err := report.WriteJSON(*out, m, results, hypo); err != nil {
+			log.Fatal(err)
+		}
+		if err := report.WriteMarkdown(*out, m, results, hypo); err != nil {
+			log.Fatal(err)
+		}
+		for _, r := range results {
+			if !r.CVPass {
+				log.Fatalf("CV check failed for %s: %s", r.Scenario, r.CVPassReason)
+			}
+		}
 	}
-	if err := report.WriteMarkdown(*out, m, results, hypo); err != nil {
-		log.Fatal(err)
-	}
-	for _, r := range results {
-		if !r.CVPass {
-			log.Fatalf("CV check failed for %s: %s", r.Scenario, r.CVPassReason)
+	if len(routeResults) > 0 || len(failResults) > 0 {
+		if err := report.WriteRoutesJSON(*out, m, routeResults, failResults); err != nil {
+			log.Fatal(err)
 		}
 	}
 	fmt.Println("wrote results to", *out)
@@ -119,8 +126,10 @@ func normalizeScenario(name string) string {
 	}
 }
 
-func runScenarios(ctx context.Context, m profile.Manifest, names []string, interleave bool) ([]experiment.Result, map[string]string, error) {
+func runScenarios(ctx context.Context, m profile.Manifest, names []string, interleave bool) ([]experiment.Result, []experiment.RouteResult, []experiment.FailureResult, map[string]string, error) {
 	var results []experiment.Result
+	var routeResults []experiment.RouteResult
+	var failResults []experiment.FailureResult
 	hypo := map[string]string{}
 
 	var s0, sRef, sDw experiment.Result
@@ -130,16 +139,17 @@ func runScenarios(ctx context.Context, m profile.Manifest, names []string, inter
 		coldNames := make([]string, 0, len(names))
 		remaining := make([]string, 0, len(names))
 		for _, name := range names {
-			if name == "overhead" {
-				remaining = append(remaining, name)
-			} else {
+			switch name {
+			case "s0-control", "s-ref", "s-dw":
 				coldNames = append(coldNames, name)
+			default:
+				remaining = append(remaining, name)
 			}
 		}
 		if len(coldNames) > 1 {
 			res, err := experiment.RunInterleaved(ctx, m, coldNames)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, nil, err
 			}
 			for _, r := range res {
 				switch r.Scenario {
@@ -161,7 +171,7 @@ func runScenarios(ctx context.Context, m profile.Manifest, names []string, inter
 		case "s0-control":
 			res, err := experiment.RunS0Control(m)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, nil, err
 			}
 			s0 = res
 			results = append(results, res)
@@ -169,7 +179,7 @@ func runScenarios(ctx context.Context, m profile.Manifest, names []string, inter
 		case "s-ref":
 			res, err := experiment.RunSRef(m)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, nil, err
 			}
 			sRef = res
 			results = append(results, res)
@@ -177,7 +187,7 @@ func runScenarios(ctx context.Context, m profile.Manifest, names []string, inter
 		case "s-dw":
 			res, err := experiment.RunSDw(ctx, m)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, nil, err
 			}
 			sDw = res
 			results = append(results, res)
@@ -185,14 +195,26 @@ func runScenarios(ctx context.Context, m profile.Manifest, names []string, inter
 		case "overhead":
 			oh, err := experiment.RunOverhead(ctx, m)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, nil, err
 			}
 			results = append(results, oh...)
 			if len(oh) == 2 {
 				hypo["overhead"] = experiment.EvaluateOverhead(oh[0], oh[1])
 			}
+		case "route-p", "route-c":
+			res, err := experiment.RunRouteScenario(ctx, m, strings.TrimPrefix(name, "route-"))
+			if err != nil {
+				return nil, nil, nil, nil, err
+			}
+			routeResults = append(routeResults, res)
+		case "fail-proxy", "fail-client-p", "fail-client-c", "fail-zk-p", "fail-zk-c":
+			res, err := experiment.RunFailureScenario(ctx, m, name)
+			if err != nil {
+				return nil, nil, nil, nil, err
+			}
+			failResults = append(failResults, res)
 		default:
-			return nil, nil, fmt.Errorf("unknown scenario %s", name)
+			return nil, nil, nil, nil, fmt.Errorf("unknown scenario %s", name)
 		}
 	}
 
@@ -201,7 +223,7 @@ func runScenarios(ctx context.Context, m profile.Manifest, names []string, inter
 			hypo[k] = v
 		}
 	}
-	return results, hypo, nil
+	return results, routeResults, failResults, hypo, nil
 }
 
 func reportCmd(args []string) {
