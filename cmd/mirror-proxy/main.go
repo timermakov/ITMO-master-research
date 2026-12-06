@@ -29,7 +29,21 @@ const (
 	envZKEndpoints = "DWSS_PROXY_ZK_ENDPOINTS"
 	envServiceName = "DWSS_PROXY_SERVICE_NAME"
 	envShutdownSec = "DWSS_PROXY_SHUTDOWN_SEC"
+	envAddrMap     = "DWSS_PROXY_ADDR_MAP"
 )
+
+// parseAddrMap parses "cluster-addr=host-addr,..." for running the proxy
+// outside the cluster network (empty for in-cluster runs).
+func parseAddrMap(raw string) map[string]string {
+	out := map[string]string{}
+	for _, pair := range strings.Split(raw, ",") {
+		parts := strings.SplitN(strings.TrimSpace(pair), "=", 2)
+		if len(parts) == 2 && parts[0] != "" {
+			out[parts[0]] = parts[1]
+		}
+	}
+	return out
+}
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -63,14 +77,17 @@ func main() {
 		os.Exit(1)
 	}
 
-	conn, _, err := zk.Connect(endpoints, time.Duration(shutdownSec)*time.Second)
+	conn, events, err := zk.Connect(endpoints, time.Duration(shutdownSec)*time.Second)
 	if err != nil {
 		logger.Error("zk", slog.String("err", err.Error()))
 		os.Exit(1)
 	}
-	defer conn.Close()
 
 	router := newProxyRouter(logger, conn, service)
+	router.endpoints = endpoints
+	router.sessionTimeout = time.Duration(shutdownSec) * time.Second
+	router.addrMap = parseAddrMap(os.Getenv(envAddrMap))
+	go router.watchSession(events)
 	go router.watchMirror(ctx)
 	go router.watchInstances(ctx)
 
@@ -100,11 +117,19 @@ func main() {
 
 type proxyRouter struct {
 	log     *slog.Logger
-	conn    *zk.Conn
 	service string
-	mu      sync.RWMutex
-	cfg     warmkit.MirrorConfig
-	inst    map[string]string
+
+	connPtr        atomic.Pointer[zk.Conn]
+	endpoints      []string
+	sessionTimeout time.Duration
+	addrMap        map[string]string
+
+	mu   sync.RWMutex
+	cfg  warmkit.MirrorConfig
+	inst map[string]string
+
+	proxyMu sync.Mutex
+	proxies map[string]*httputil.ReverseProxy
 
 	requestsOK       int64
 	requestsFailed   int64
@@ -113,11 +138,42 @@ type proxyRouter struct {
 }
 
 func newProxyRouter(log *slog.Logger, conn *zk.Conn, service string) *proxyRouter {
-	return &proxyRouter{
+	p := &proxyRouter{
 		log:     log,
-		conn:    conn,
 		service: service,
 		inst:    make(map[string]string),
+		proxies: make(map[string]*httputil.ReverseProxy),
+	}
+	p.connPtr.Store(conn)
+	return p
+}
+
+func (p *proxyRouter) getConn() *zk.Conn {
+	return p.connPtr.Load()
+}
+
+// watchSession re-dials ZooKeeper when the session expires, so watches recover
+// without a proxy restart.
+func (p *proxyRouter) watchSession(events <-chan zk.Event) {
+	for ev := range events {
+		if ev.State != zk.StateExpired {
+			continue
+		}
+		p.log.Warn("zk session expired, reconnecting")
+		old := p.getConn()
+		old.Close()
+		for {
+			conn, evCh, err := zk.Connect(p.endpoints, p.sessionTimeout)
+			if err != nil {
+				p.log.Error("zk redial", slog.String("err", err.Error()))
+				time.Sleep(2 * time.Second)
+				continue
+			}
+			p.connPtr.Store(conn)
+			p.log.Info("zk session re-established")
+			go p.watchSession(evCh)
+			return
+		}
 	}
 }
 
@@ -129,13 +185,13 @@ func (p *proxyRouter) watchMirror(ctx context.Context) {
 			return
 		default:
 		}
-		cfg, err := warmkit.ReadMirrorConfig(p.conn, p.service)
+		cfg, err := warmkit.ReadMirrorConfig(p.getConn(), p.service)
 		if err == nil {
 			p.mu.Lock()
 			p.cfg = cfg
 			p.mu.Unlock()
 		}
-		_, _, events, err := p.conn.GetW(path)
+		_, _, events, err := p.getConn().GetW(path)
 		if err != nil {
 			time.Sleep(time.Second)
 			continue
@@ -155,7 +211,7 @@ func (p *proxyRouter) watchInstances(ctx context.Context) {
 			return
 		default:
 		}
-		children, _, ch, err := p.conn.ChildrenW("/services/" + p.service + "/instances")
+		children, _, ch, err := p.getConn().ChildrenW("/services/" + p.service + "/instances")
 		if err != nil {
 			time.Sleep(time.Second)
 			continue
@@ -176,7 +232,7 @@ func (p *proxyRouter) refreshInstances(children []string) {
 	m := make(map[string]string)
 	base := "/services/" + p.service + "/instances/"
 	for _, id := range children {
-		b, _, err := p.conn.Get(base + id)
+		b, _, err := p.getConn().Get(base + id)
 		if err != nil {
 			continue
 		}
@@ -202,13 +258,13 @@ func (p *proxyRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "active instance unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	target, err := url.Parse("http://" + activeAddr)
+	target, err := url.Parse("http://" + p.resolve(activeAddr))
 	if err != nil {
 		atomic.AddInt64(&p.requestsFailed, 1)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy := p.reverseProxy(target)
 	proxy.ErrorHandler = func(rw http.ResponseWriter, _ *http.Request, _ error) {
 		atomic.AddInt64(&p.requestsFailed, 1)
 		rw.WriteHeader(http.StatusBadGateway)
@@ -230,8 +286,30 @@ func (p *proxyRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// reverseProxy caches one reverse proxy per upstream target; creating it per
+// request previously put allocations on the hot path.
+func (p *proxyRouter) reverseProxy(target *url.URL) *httputil.ReverseProxy {
+	key := target.String()
+	p.proxyMu.Lock()
+	defer p.proxyMu.Unlock()
+	rp, ok := p.proxies[key]
+	if !ok {
+		rp = httputil.NewSingleHostReverseProxy(target)
+		p.proxies[key] = rp
+	}
+	return rp
+}
+
+// resolve maps cluster-internal addresses for host-side runs (empty map in-cluster).
+func (p *proxyRouter) resolve(addr string) string {
+	if mapped, ok := p.addrMap[addr]; ok {
+		return mapped
+	}
+	return addr
+}
+
 func (p *proxyRouter) mirrorRequest(r *http.Request, addr string) {
-	u, err := url.Parse("http://" + addr + r.URL.RequestURI())
+	u, err := url.Parse("http://" + p.resolve(addr) + r.URL.RequestURI())
 	if err != nil {
 		return
 	}
