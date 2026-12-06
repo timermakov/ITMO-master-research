@@ -73,6 +73,7 @@ type Manifest struct {
 	ProxyContainer   string                  `json:"proxyContainer,omitempty"`
 	ZKContainer      string                  `json:"zkContainer,omitempty"`
 	ZKPauseSec       int                     `json:"zkPauseSec,omitempty"`
+	RouteReps        int                     `json:"routeReps,omitempty"`
 	EnvProfileName   string                  `json:"envProfileName,omitempty"`
 	TargetInst       string                  `json:"targetInstanceId"`
 	ActiveInst       string                  `json:"activeInstanceId"`
@@ -207,6 +208,12 @@ func LoadFromEnv() (Manifest, error) {
 	}
 	if m.ZKPauseSec, err = envcfg.OptionalInt("DWSS_BENCH_ZK_PAUSE_SEC", 5); err != nil {
 		return m, err
+	}
+	if m.RouteReps, err = envcfg.OptionalInt("DWSS_BENCH_ROUTE_REPS", 3); err != nil {
+		return m, err
+	}
+	if m.RouteReps < 1 {
+		return m, fmt.Errorf("DWSS_BENCH_ROUTE_REPS must be >= 1")
 	}
 	if m.PostLoadSettleMs, err = envcfg.OptionalInt("DWSS_BENCH_POST_LOAD_SETTLE_MS", 3000); err != nil {
 		return m, err

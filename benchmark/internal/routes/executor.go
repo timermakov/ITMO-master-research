@@ -4,6 +4,7 @@ package routes
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,9 +13,10 @@ import (
 	"github.com/itmo-vkr/dwss/clientroute"
 )
 
-// Executor issues one primary request and reports its status.
+// Executor issues one primary request and reports its status plus the
+// server-side workload duration when the service reports it (0 otherwise).
 type Executor interface {
-	Do(ctx context.Context, path string) (int, error)
+	Do(ctx context.Context, path string) (status int, serverNs int64, err error)
 }
 
 // ProxyExecutor sends requests through mirror-proxy (route P).
@@ -27,18 +29,27 @@ func NewProxyExecutor(proxyURL string) *ProxyExecutor {
 	return &ProxyExecutor{base: proxyURL, client: &http.Client{Timeout: 30 * time.Second}}
 }
 
-func (e *ProxyExecutor) Do(ctx context.Context, path string) (int, error) {
+func (e *ProxyExecutor) Do(ctx context.Context, path string) (int, int64, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.base+path, nil)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	resp, err := e.client.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, resp.Body)
-	return resp.StatusCode, nil
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode, 0, nil
+	}
+	var body struct {
+		DurationNs int64 `json:"duration_ns"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return resp.StatusCode, 0, nil
+	}
+	return resp.StatusCode, body.DurationNs, nil
 }
 
 // ClientExecutor sends requests via the clientroute library (route C).
@@ -50,9 +61,9 @@ func NewClientExecutor(c *clientroute.Client) *ClientExecutor {
 	return &ClientExecutor{c: c}
 }
 
-func (e *ClientExecutor) Do(ctx context.Context, path string) (int, error) {
-	status, _, err := e.c.Do(ctx, path)
-	return status, err
+func (e *ClientExecutor) Do(ctx context.Context, path string) (int, int64, error) {
+	status, _, serverNs, err := e.c.DoDetail(ctx, path)
+	return status, serverNs, err
 }
 
 // BuildClientExecutors creates n independent route-C clients. resolveAddr maps

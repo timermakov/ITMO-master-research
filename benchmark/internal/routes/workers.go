@@ -9,9 +9,10 @@ import (
 
 // Event is one finished request.
 type Event struct {
-	At      time.Time
-	Latency time.Duration
-	OK      bool
+	At       time.Time
+	Latency  time.Duration
+	ServerNs int64
+	OK       bool
 }
 
 // Recorder collects per-request outcomes across workers.
@@ -24,9 +25,9 @@ func NewRecorder() *Recorder {
 	return &Recorder{events: make([]Event, 0, 4096)}
 }
 
-func (r *Recorder) Add(latency time.Duration, ok bool) {
+func (r *Recorder) Add(latency time.Duration, serverNs int64, ok bool) {
 	r.mu.Lock()
-	r.events = append(r.events, Event{At: time.Now(), Latency: latency, OK: ok})
+	r.events = append(r.events, Event{At: time.Now(), Latency: latency, ServerNs: serverNs, OK: ok})
 	r.mu.Unlock()
 }
 
@@ -38,6 +39,24 @@ func (r *Recorder) Percentiles() (int64, int64, int64) {
 		lat[i] = int64(e.Latency)
 	}
 	r.mu.Unlock()
+	return percentilesOf(lat)
+}
+
+// ServerPercentiles returns p50/p95/p99 of server-side workload duration
+// over events that report it (serverNs > 0).
+func (r *Recorder) ServerPercentiles() (int64, int64, int64) {
+	r.mu.Lock()
+	lat := make([]int64, 0, len(r.events))
+	for _, e := range r.events {
+		if e.ServerNs > 0 {
+			lat = append(lat, e.ServerNs)
+		}
+	}
+	r.mu.Unlock()
+	return percentilesOf(lat)
+}
+
+func percentilesOf(lat []int64) (int64, int64, int64) {
 	if len(lat) == 0 {
 		return 0, 0, 0
 	}
@@ -99,8 +118,8 @@ func RunWorkers(ctx context.Context, execs []Executor, path string, rps int, rec
 				default:
 				}
 				start := time.Now()
-				status, err := ex.Do(ctx, path)
-				rec.Add(time.Since(start), err == nil && status == 200)
+				status, serverNs, err := ex.Do(ctx, path)
+				rec.Add(time.Since(start), serverNs, err == nil && status == 200)
 				if d := time.Since(start); d < interval {
 					select {
 					case <-time.After(interval - d):

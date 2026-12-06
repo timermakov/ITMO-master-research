@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,115 @@ import (
 	"github.com/itmo-vkr/dwss/benchmark/internal/routes"
 )
 
+// RoutePairResult compares routes over paired cycles: one run per route per
+// cycle, so host drift hits both routes in the same window.
+type RoutePairResult struct {
+	Scenario            string      `json:"scenario"`
+	Clients             int         `json:"clients"`
+	Reps                int         `json:"reps"`
+	P                   RouteResult `json:"routeP"`
+	C                   RouteResult `json:"routeC"`
+	TFirstDeltasNs      []int64     `json:"tFirstDeltasNs"`
+	MedianTFirstDeltaNs int64       `json:"medianTFirstDeltaNs"`
+	ServerP50DeltasNs   []int64     `json:"serverP50DeltasNs"`
+}
+
+// RunRoutesPaired runs route P and C alternately, reps cycles each, and reports
+// medians per route plus per-cycle paired deltas (C minus P).
+func RunRoutesPaired(ctx context.Context, m profile.Manifest) (RoutePairResult, error) {
+	res := RoutePairResult{Scenario: "routes-paired", Clients: m.Clients, Reps: m.RouteReps}
+	var pRuns, cRuns []RouteResult
+	for cycle := 1; cycle <= m.RouteReps; cycle++ {
+		for _, route := range []string{"p", "c"} {
+			log.Printf("[routes-paired] cycle %d/%d route %s", cycle, m.RouteReps, route)
+			r, err := RunRouteScenario(ctx, m, route)
+			if err != nil {
+				return res, err
+			}
+			if route == "p" {
+				pRuns = append(pRuns, r)
+			} else {
+				cRuns = append(cRuns, r)
+			}
+		}
+		res.TFirstDeltasNs = append(res.TFirstDeltasNs, cRuns[len(cRuns)-1].TFirstNs-pRuns[len(pRuns)-1].TFirstNs)
+		res.ServerP50DeltasNs = append(res.ServerP50DeltasNs, cRuns[len(cRuns)-1].ServerP50Ns-pRuns[len(pRuns)-1].ServerP50Ns)
+	}
+	res.P = medianRouteResult(pRuns)
+	res.C = medianRouteResult(cRuns)
+	res.MedianTFirstDeltaNs = medianInt64(res.TFirstDeltasNs)
+	log.Printf("[routes-paired] medians: P tFirst=%dµs serverP50=%dµs | C tFirst=%dµs serverP50=%dµs | median delta tFirst=%dµs",
+		res.P.TFirstNs/1000, res.P.ServerP50Ns/1000, res.C.TFirstNs/1000, res.C.ServerP50Ns/1000, res.MedianTFirstDeltaNs/1000)
+	return res, nil
+}
+
+func medianInt64(v []int64) int64 {
+	if len(v) == 0 {
+		return 0
+	}
+	s := make([]int64, len(v))
+	copy(s, v)
+	sort.Slice(s, func(i, j int) bool { return s[i] < s[j] })
+	return s[len(s)/2]
+}
+
+// medianRouteResult aggregates per-cycle results by median of each metric.
+func medianRouteResult(runs []RouteResult) RouteResult {
+	if len(runs) == 0 {
+		return RouteResult{}
+	}
+	out := RouteResult{
+		Scenario: runs[0].Scenario,
+		Route:    runs[0].Route,
+		Clients:  runs[0].Clients,
+	}
+	out.TReadyMs = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.TReadyMs }))
+	out.TFirstNs = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.TFirstNs }))
+	out.P50Ns = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.P50Ns }))
+	out.P95Ns = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.P95Ns }))
+	out.P99Ns = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.P99Ns }))
+	out.ServerP50Ns = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.ServerP50Ns }))
+	out.ServerP95Ns = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.ServerP95Ns }))
+	out.ServerP99Ns = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.ServerP99Ns }))
+	out.RequestsOK = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.RequestsOK }))
+	out.RequestsFailed = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.RequestsFailed }))
+	out.ShadowCountAtProbe = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.ShadowCountAtProbe }))
+	total := out.RequestsOK + out.RequestsFailed
+	if total > 0 {
+		out.ErrorShare = float64(out.RequestsFailed) / float64(total)
+	}
+	out.ShadowExpected = medianFloat(mapFloat(runs, func(r RouteResult) float64 { return r.ShadowExpected }))
+	if out.ShadowExpected > 0 {
+		out.ShadowFidelity = float64(out.ShadowCountAtProbe) / out.ShadowExpected
+	}
+	return out
+}
+
+func mapInt64(runs []RouteResult, f func(RouteResult) int64) []int64 {
+	out := make([]int64, len(runs))
+	for i, r := range runs {
+		out[i] = f(r)
+	}
+	return out
+}
+
+func mapFloat(runs []RouteResult, f func(RouteResult) float64) []float64 {
+	out := make([]float64, len(runs))
+	for i, r := range runs {
+		out[i] = f(r)
+	}
+	return out
+}
+
+func medianFloat(v []float64) float64 {
+	if len(v) == 0 {
+		return 0
+	}
+	s := make([]float64, len(v))
+	copy(s, v)
+	sort.Float64s(s)
+	return s[len(s)/2]
+}
 // RouteResult is the outcome of one route scenario run (route-p or route-c).
 type RouteResult struct {
 	Scenario           string         `json:"scenario"`
@@ -36,6 +146,9 @@ type RouteResult struct {
 	ShadowCountAtProbe int64          `json:"shadowCountAtProbe"`
 	ShadowExpected     float64        `json:"shadowExpected"`
 	ShadowFidelity     float64        `json:"shadowFidelity"`
+	ServerP50Ns        int64          `json:"serverP50Ns"`
+	ServerP95Ns        int64          `json:"serverP95Ns"`
+	ServerP99Ns        int64          `json:"serverP99Ns"`
 	TFirstNs           int64          `json:"tFirstNs"`
 	Series             []probe.Sample `json:"series,omitempty"`
 }
@@ -124,6 +237,7 @@ func RunRouteScenario(ctx context.Context, m profile.Manifest, route string) (Ro
 		res.ErrorShare = float64(res.RequestsFailed) / float64(total)
 	}
 	res.P50Ns, res.P95Ns, res.P99Ns = rec.Percentiles()
+	res.ServerP50Ns, res.ServerP95Ns, res.ServerP99Ns = rec.ServerPercentiles()
 
 	snap, err := FetchState(m.WarmupURL)
 	if err != nil {

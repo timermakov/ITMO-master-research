@@ -8,6 +8,7 @@ package clientroute
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -144,6 +145,12 @@ func (c *Client) consumeMirror(ctx context.Context, ch <-chan warmkit.MirrorConf
 // It returns the primary response status code and latency. Shadow delivery is
 // best-effort and never affects the primary result.
 func (c *Client) Do(ctx context.Context, path string) (int, time.Duration, error) {
+	status, latency, _, err := c.DoDetail(ctx, path)
+	return status, latency, err
+}
+
+// DoDetail is Do plus the server-side workload duration reported by the service.
+func (c *Client) DoDetail(ctx context.Context, path string) (int, time.Duration, int64, error) {
 	c.mu.RLock()
 	instances := c.instances
 	mirror := c.mirror
@@ -152,7 +159,7 @@ func (c *Client) Do(ctx context.Context, path string) (int, time.Duration, error
 	ordered := orderCandidates(instances, mirror.ActiveInstanceID)
 	if len(ordered) == 0 {
 		c.metrics.requests.With(resultLabel, "no_active").Inc()
-		return 0, 0, ErrNoActiveInstance
+		return 0, 0, 0, ErrNoActiveInstance
 	}
 
 	attempts := c.cfg.MaxAttempts
@@ -161,9 +168,10 @@ func (c *Client) Do(ctx context.Context, path string) (int, time.Duration, error
 	}
 	start := time.Now()
 	var status int
+	var serverNs int64
 	var err error
 	for i := 0; i < attempts; i++ {
-		status, err = c.get(ctx, "http://"+c.resolve(ordered[i].Addr)+path, false)
+		status, serverNs, err = c.get(ctx, "http://"+c.resolve(ordered[i].Addr)+path, false)
 		if err == nil && status < 500 {
 			break
 		}
@@ -186,28 +194,39 @@ func (c *Client) Do(ctx context.Context, path string) (int, time.Duration, error
 			go c.shadow(context.Background(), "http://"+c.resolve(target.Addr)+path)
 		}
 	}
-	return status, latency, err
+	return status, latency, serverNs, err
 }
 
-func (c *Client) get(ctx context.Context, url string, shadow bool) (int, error) {
+// get issues one GET; for 200 responses it parses the server-side workload
+// duration (duration_ns) from the JSON body.
+func (c *Client) get(ctx context.Context, url string, shadow bool) (int, int64, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if shadow {
 		req.Header.Set(warmkit.HeaderShadow, warmkit.ShadowValue)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, resp.Body)
-	return resp.StatusCode, nil
+	if shadow || resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode, 0, nil
+	}
+	var body struct {
+		DurationNs int64 `json:"duration_ns"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return resp.StatusCode, 0, nil
+	}
+	return resp.StatusCode, body.DurationNs, nil
 }
 
 func (c *Client) shadow(ctx context.Context, url string) {
-	if _, err := c.get(ctx, url, true); err != nil {
+	if _, _, err := c.get(ctx, url, true); err != nil {
 		c.metrics.shadowErrors.Inc()
 	}
 }
