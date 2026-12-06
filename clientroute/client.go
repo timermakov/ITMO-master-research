@@ -1,0 +1,272 @@
+// Package clientroute implements the client-side mirroring route (route C):
+// the client discovers service instances and the mirror configuration from
+// ZooKeeper, sends primary requests directly to the active instance and
+// asynchronously mirrors a configurable share of requests to the warmup
+// instance. The library keeps working on cached topology while ZooKeeper is
+// unavailable and re-establishes watches after reconnect.
+package clientroute
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand"
+	"net/http"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/itmo-vkr/dwss/warmkit"
+)
+
+// ErrNoActiveInstance is returned when the topology snapshot has no usable instance.
+var ErrNoActiveInstance = errors.New("clientroute: no active instance")
+
+// Config controls a Client.
+type Config struct {
+	// ClientID labels Prometheus metrics.
+	ClientID string
+	// HTTPTimeout bounds one primary request attempt.
+	HTTPTimeout time.Duration
+	// MaxAttempts bounds primary retries across known instances (>= 1).
+	MaxAttempts int
+	// ResolveAddr optionally rewrites cluster-internal instance addresses
+	// (for clients running outside the cluster network). Nil means identity.
+	ResolveAddr func(string) string
+}
+
+// Source supplies instance topology and mirror configuration updates.
+// Implementations: ZKSource (production) and fakes in tests.
+type Source interface {
+	WatchInstances(ctx context.Context) (<-chan map[string]warmkit.InstanceRecord, error)
+	WatchMirror(ctx context.Context) (<-chan warmkit.MirrorConfig, error)
+	Close() error
+}
+
+// Client is a fault-tolerant mirroring HTTP client for route C.
+type Client struct {
+	cfg  Config
+	src  Source
+	http *http.Client
+
+	randMu sync.Mutex
+	rand   *rand.Rand
+
+	mu        sync.RWMutex
+	instances map[string]warmkit.InstanceRecord
+	mirror    warmkit.MirrorConfig
+
+	metrics *metrics
+
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+}
+
+// NewClient subscribes to the source and returns a ready client.
+func NewClient(ctx context.Context, cfg Config, src Source) (*Client, error) {
+	if cfg.ClientID == "" {
+		cfg.ClientID = "client"
+	}
+	if cfg.HTTPTimeout <= 0 {
+		cfg.HTTPTimeout = 10 * time.Second
+	}
+	if cfg.MaxAttempts < 1 {
+		cfg.MaxAttempts = 1
+	}
+	instCh, err := src.WatchInstances(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("watch instances: %w", err)
+	}
+	mirrorCh, err := src.WatchMirror(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("watch mirror: %w", err)
+	}
+	c := &Client{
+		cfg:       cfg,
+		src:       src,
+		http:      &http.Client{Timeout: cfg.HTTPTimeout},
+		rand:      rand.New(rand.NewSource(time.Now().UnixNano())),
+		instances: map[string]warmkit.InstanceRecord{},
+		metrics:   newMetrics(cfg.ClientID),
+	}
+	watchCtx, cancel := context.WithCancel(context.Background())
+	c.cancel = cancel
+	c.wg.Add(2)
+	go c.consumeInstances(watchCtx, instCh)
+	go c.consumeMirror(watchCtx, mirrorCh)
+	return c, nil
+}
+
+// Close stops watches and releases the source.
+func (c *Client) Close() error {
+	c.cancel()
+	c.wg.Wait()
+	return c.src.Close()
+}
+
+func (c *Client) consumeInstances(ctx context.Context, ch <-chan map[string]warmkit.InstanceRecord) {
+	defer c.wg.Done()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case m, ok := <-ch:
+			if !ok {
+				return
+			}
+			c.mu.Lock()
+			c.instances = m
+			c.mu.Unlock()
+		}
+	}
+}
+
+func (c *Client) consumeMirror(ctx context.Context, ch <-chan warmkit.MirrorConfig) {
+	defer c.wg.Done()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case cfg, ok := <-ch:
+			if !ok {
+				return
+			}
+			c.mu.Lock()
+			c.mirror = cfg
+			c.mu.Unlock()
+		}
+	}
+}
+
+// Do issues a primary GET for path (with query) against the active instance and
+// asynchronously mirrors it to the warmup instance with the configured probability.
+// It returns the primary response status code and latency. Shadow delivery is
+// best-effort and never affects the primary result.
+func (c *Client) Do(ctx context.Context, path string) (int, time.Duration, error) {
+	c.mu.RLock()
+	instances := c.instances
+	mirror := c.mirror
+	c.mu.RUnlock()
+
+	ordered := orderCandidates(instances, mirror.ActiveInstanceID)
+	if len(ordered) == 0 {
+		c.metrics.requests.With(resultLabel, "no_active").Inc()
+		return 0, 0, ErrNoActiveInstance
+	}
+
+	attempts := c.cfg.MaxAttempts
+	if attempts > len(ordered) {
+		attempts = len(ordered)
+	}
+	start := time.Now()
+	var status int
+	var err error
+	for i := 0; i < attempts; i++ {
+		status, err = c.get(ctx, "http://"+c.resolve(ordered[i].Addr)+path, false)
+		if err == nil && status < 500 {
+			break
+		}
+	}
+	latency := time.Since(start)
+
+	switch {
+	case err != nil:
+		c.metrics.requests.With(resultLabel, "transport_error").Inc()
+	case status == 200:
+		c.metrics.requests.With(resultLabel, "ok").Inc()
+	default:
+		c.metrics.requests.With(resultLabel, "bad_status").Inc()
+	}
+	c.metrics.latency.Observe(latency.Seconds())
+
+	if mirror.Enabled && mirror.Ratio > 0 {
+		if target, ok := instances[mirror.TargetInstanceID]; ok && c.draw(mirror.Ratio) {
+			c.metrics.shadowSent.Inc()
+			go c.shadow(context.Background(), "http://"+c.resolve(target.Addr)+path)
+		}
+	}
+	return status, latency, err
+}
+
+func (c *Client) get(ctx context.Context, url string, shadow bool) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0, err
+	}
+	if shadow {
+		req.Header.Set(warmkit.HeaderShadow, warmkit.ShadowValue)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode, nil
+}
+
+func (c *Client) shadow(ctx context.Context, url string) {
+	if _, err := c.get(ctx, url, true); err != nil {
+		c.metrics.shadowErrors.Inc()
+	}
+}
+
+func (c *Client) draw(ratio float64) bool {
+	c.randMu.Lock()
+	defer c.randMu.Unlock()
+	return c.rand.Float64() < ratio
+}
+
+// orderCandidates returns instances with the configured active instance first,
+// then the remaining ones sorted by id for deterministic failover.
+func orderCandidates(instances map[string]warmkit.InstanceRecord, activeID string) []warmkit.InstanceRecord {
+	recs := make([]warmkit.InstanceRecord, 0, len(instances))
+	ids := make([]string, 0, len(instances))
+	for id := range instances {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	if activeID != "" {
+		if rec, ok := instances[activeID]; ok {
+			recs = append(recs, rec)
+		}
+	}
+	for _, id := range ids {
+		if id == activeID {
+			continue
+		}
+		recs = append(recs, instances[id])
+	}
+	return recs
+}
+
+func (c *Client) resolve(addr string) string {
+	if c.cfg.ResolveAddr != nil {
+		return c.cfg.ResolveAddr(addr)
+	}
+	return addr
+}
+
+// MetricsHandler exposes client metrics in Prometheus text format.
+func (c *Client) MetricsHandler() http.Handler {
+	return c.metrics
+}
+
+// MirrorConfig returns the last known mirror configuration.
+func (c *Client) MirrorConfig() warmkit.MirrorConfig {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.mirror
+}
+
+// Instances returns the last known topology snapshot.
+func (c *Client) Instances() map[string]warmkit.InstanceRecord {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make(map[string]warmkit.InstanceRecord, len(c.instances))
+	for k, v := range c.instances {
+		out[k] = v
+	}
+	return out
+}
