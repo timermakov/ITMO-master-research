@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
+	"github.com/go-zookeeper/zk"
 	"github.com/itmo-vkr/dwss/LoadedService/internal/config"
 	"github.com/itmo-vkr/dwss/LoadedService/internal/httpserver"
 	"github.com/itmo-vkr/dwss/LoadedService/internal/workload"
@@ -61,6 +63,27 @@ func main() {
 			os.Exit(1)
 		}
 		zkReg = reg
+		go func() {
+			for ev := range reg.WatchSession() {
+				if ev.State != zk.StateExpired {
+					continue
+				}
+				logger.Warn("zk session expired, re-registering instance")
+				rec := warmkit.InstanceRecord{
+					Addr:      cfg.HTTPAddr,
+					State:     warmkit.StateActive,
+					Role:      "active",
+					StartedAt: time.Now().UnixMilli(),
+				}
+				for {
+					if err := reg.RegisterInstance(ctx, cfg.ServiceName, cfg.InstanceID, rec); err == nil {
+						logger.Info("instance re-registered after zk session expiry")
+						break
+					}
+					time.Sleep(time.Second)
+				}
+			}
+		}()
 	}
 	if zkReg != nil {
 		defer func() { _ = zkReg.Close() }()

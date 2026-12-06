@@ -20,17 +20,64 @@ type Registry interface {
 	Close() error
 }
 
-// ZKRegistry implements Registry with ZooKeeper.
+// ZKRegistry implements Registry with ZooKeeper. It survives session expiry:
+// a monitor re-dials and swaps the connection; callers re-register their nodes
+// via WatchSession.
 type ZKRegistry struct {
-	conn *zk.Conn
+	mu        sync.RWMutex
+	conn      *zk.Conn
+	endpoints []string
+	timeout   time.Duration
+	events    chan zk.Event
 }
 
 func ConnectZK(endpoints []string, timeout time.Duration) (*ZKRegistry, error) {
-	conn, _, err := zk.Connect(endpoints, timeout)
+	conn, events, err := zk.Connect(endpoints, timeout)
 	if err != nil {
 		return nil, err
 	}
-	return &ZKRegistry{conn: conn}, nil
+	z := &ZKRegistry{endpoints: endpoints, timeout: timeout, events: make(chan zk.Event, 8)}
+	z.conn = conn
+	go z.monitor(events)
+	return z, nil
+}
+
+// monitor forwards session events and reconnects after expiry.
+func (z *ZKRegistry) monitor(events <-chan zk.Event) {
+	for ev := range events {
+		z.events <- ev
+		if ev.State != zk.StateExpired {
+			continue
+		}
+		z.mu.Lock()
+		if z.conn != nil {
+			z.conn.Close()
+		}
+		z.mu.Unlock()
+		for {
+			conn, evCh, err := zk.Connect(z.endpoints, z.timeout)
+			if err != nil {
+				time.Sleep(2 * time.Second)
+				continue
+			}
+			z.mu.Lock()
+			z.conn = conn
+			z.mu.Unlock()
+			go z.monitor(evCh)
+			break
+		}
+	}
+}
+
+// WatchSession returns a channel of session events (StateExpired etc.).
+func (z *ZKRegistry) WatchSession() <-chan zk.Event {
+	return z.events
+}
+
+func (z *ZKRegistry) getConn() *zk.Conn {
+	z.mu.RLock()
+	defer z.mu.RUnlock()
+	return z.conn
 }
 
 func (z *ZKRegistry) ensurePath(path string) error {
@@ -38,12 +85,12 @@ func (z *ZKRegistry) ensurePath(path string) error {
 	cur := ""
 	for _, p := range parts {
 		cur += "/" + p
-		exists, _, err := z.conn.Exists(cur)
+		exists, _, err := z.getConn().Exists(cur)
 		if err != nil {
 			return err
 		}
 		if !exists {
-			_, err = z.conn.Create(cur, nil, 0, zk.WorldACL(zk.PermAll))
+			_, err = z.getConn().Create(cur, nil, 0, zk.WorldACL(zk.PermAll))
 			if err != nil && err != zk.ErrNodeExists {
 				return err
 			}
@@ -62,16 +109,16 @@ func (z *ZKRegistry) RegisterInstance(ctx context.Context, service, instanceID s
 	if err != nil {
 		return err
 	}
-	_, err = z.conn.Create(path, b, zk.FlagEphemeral, zk.WorldACL(zk.PermAll))
+	_, err = z.getConn().Create(path, b, zk.FlagEphemeral, zk.WorldACL(zk.PermAll))
 	if err == zk.ErrNodeExists {
-		_, err = z.conn.Set(path, b, -1)
+		_, err = z.getConn().Set(path, b, -1)
 	}
 	return err
 }
 
 func (z *ZKRegistry) UpdateInstanceState(ctx context.Context, service, instanceID string, state State) error {
 	path := fmt.Sprintf("/services/%s/instances/%s", service, instanceID)
-	b, stat, err := z.conn.Get(path)
+	b, stat, err := z.getConn().Get(path)
 	if err != nil {
 		return err
 	}
@@ -84,7 +131,7 @@ func (z *ZKRegistry) UpdateInstanceState(ctx context.Context, service, instanceI
 	if err != nil {
 		return err
 	}
-	_, err = z.conn.Set(path, nb, stat.Version)
+	_, err = z.getConn().Set(path, nb, stat.Version)
 	return err
 }
 
@@ -99,7 +146,7 @@ func (z *ZKRegistry) WatchMirror(ctx context.Context, service string) (<-chan Mi
 				return
 			default:
 			}
-			b, _, events, err := z.conn.GetW(path)
+			b, _, events, err := z.getConn().GetW(path)
 			if err != nil {
 				time.Sleep(time.Second)
 				continue
@@ -144,7 +191,7 @@ func RegisterActive(ctx context.Context, endpoints []string, sessionTimeout time
 }
 
 func (z *ZKRegistry) Close() error {
-	z.conn.Close()
+	z.getConn().Close()
 	return nil
 }
 
