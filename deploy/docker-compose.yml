@@ -25,6 +25,7 @@ services:
     ports:
       - "${DWSS_ACTIVE_HOST_PORT}:8080"
     restart: unless-stopped
+    cpus: 1.0
     depends_on:
       zookeeper:
         condition: service_healthy
@@ -43,6 +44,7 @@ services:
       - "${DWSS_WARMUP_HOST_PORT}:8081"
       - "${DWSS_PPROF_HOST_PORT}:6060"
     restart: unless-stopped
+    cpus: 1.0
     depends_on:
       zookeeper:
         condition: service_healthy
@@ -56,6 +58,7 @@ services:
     ports:
       - "${DWSS_PROXY_HOST_PORT}:${DWSS_PROXY_CONTAINER_PORT}"
     restart: unless-stopped
+    cpus: 1.0
     depends_on:
       zookeeper:
         condition: service_healthy
