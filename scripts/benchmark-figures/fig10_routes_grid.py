@@ -39,6 +39,7 @@ def _load(results_root: Path) -> dict:
             "tReadyMs": statistics.median(r["tReadyMs"] for r in runs),
             "tFirstNs": statistics.median(r["tFirstNs"] for r in runs),
             "p99Ns": statistics.median(r["p99Ns"] for r in runs),
+            "serverP99Ns": statistics.median(r.get("serverP99Ns", 0) for r in runs),
             "errorShare": statistics.median(r["errorShare"] for r in runs),
             "shadowFidelity": statistics.median(r["shadowFidelity"] for r in runs),
         }
@@ -52,7 +53,7 @@ def plot(out_dir: Path, results_root: Path | None = None) -> None:
 
     x = np.arange(len(GRID))
     width = 0.36
-    fig, (ax_ready, ax_p99, ax_err) = plt.subplots(1, 3, figsize=(230 / 25.4, 80 / 25.4))
+    fig, (ax_ready, ax_p99, ax_srv, ax_err) = plt.subplots(1, 4, figsize=(290 / 25.4, 80 / 25.4))
 
     def bars(ax, values, unit_fmt="{:g}", ylabel=""):
         for i, route in enumerate(("p", "c")):
@@ -71,7 +72,9 @@ def plot(out_dir: Path, results_root: Path | None = None) -> None:
     bars(ax_ready, {k: r["tReadyMs"] / 1000 for k, r in data.items()}, "{:.0f}", "T_ready, с")
     ax_ready.set_title("Время до готовности")
     bars(ax_p99, {k: r["p99Ns"] / 1e3 for k, r in data.items()}, "{:.0f}", "P99, мкс")
-    ax_p99.set_title("Задержка P99")
+    ax_p99.set_title("P99, сквозная")
+    bars(ax_srv, {k: r["serverP99Ns"] / 1e3 for k, r in data.items()}, "{:.0f}", "P99, мкс")
+    ax_srv.set_title("P99 серверная часть")
     bars(ax_err, {k: r["errorShare"] * 100 for k, r in data.items()}, "{:.2f}", "Ошибки, %")
     ax_err.set_title("Доля ошибок")
     ax_err.legend(loc="upper left")
@@ -82,7 +85,7 @@ def plot(out_dir: Path, results_root: Path | None = None) -> None:
         out_dir,
         stem,
         "Рисунок 4 — Маршруты P (через прокси) и C (клиентский) по сетке клиентов: время "
-        "до готовности, задержка P99 и доля ошибок. T_ready не зависит от маршрута; "
+        "до готовности, сквозная и серверная задержка P99, доля ошибок. T_ready не зависит от маршрута; "
         "ошибки маршрута C растут с числом клиентов из-за переходных состояний при "
         "переключении активного экземпляра.",
     )
