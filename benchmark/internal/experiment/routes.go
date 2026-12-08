@@ -151,6 +151,7 @@ type RouteResult struct {
 	ServerP99Ns        int64          `json:"serverP99Ns"`
 	TFirstNs           int64          `json:"tFirstNs"`
 	Series             []probe.Sample `json:"series,omitempty"`
+	Timeline           [][3]int64     `json:"timeline,omitempty"`
 }
 
 // FailureResult is the outcome of one failure scenario (fail-*).
@@ -238,13 +239,14 @@ func RunRouteScenario(ctx context.Context, m profile.Manifest, route string) (Ro
 	}
 	res.P50Ns, res.P95Ns, res.P99Ns = rec.Percentiles()
 	res.ServerP50Ns, res.ServerP95Ns, res.ServerP99Ns = rec.ServerPercentiles()
+	res.Timeline = rec.Timeline(sessionStart)
 
 	snap, err := FetchState(m.WarmupURL)
 	if err != nil {
 		return res, err
 	}
 	res.ShadowCountAtProbe = snap.Warmkit.ShadowCount
-	res.ShadowExpected = expectedShadows(m.RampSteps, m.RampIntervalSec, m.RPS, float64(res.LoadgenDurationMs)/1000)
+	res.ShadowExpected = expectedShadows(m, float64(res.LoadgenDurationMs)/1000)
 	if res.ShadowExpected > 0 {
 		res.ShadowFidelity = float64(res.ShadowCountAtProbe) / res.ShadowExpected
 	}
@@ -306,11 +308,18 @@ func hostOf(raw string) string {
 	return u.Host
 }
 
-// expectedShadows integrates the coordinator ramp: each step lasts intervalSec,
-// the last step holds until elapsed.
-func expectedShadows(steps string, intervalSec, rps int, elapsedSec float64) float64 {
-	parts := strings.Split(steps, ",")
-	ratios := make([]float64, 0, len(parts))
+// expectedShadows integrates the coordinator ramp over the load duration:
+// each ramp step lasts one interval, then the coordinator holds ratio 1.0.
+// The ramp shape follows the configured mode: steps, fixed, or linear.
+func expectedShadows(m profile.Manifest, elapsedSec float64) float64 {
+	parts := strings.Split(m.RampSteps, ",")
+	stepsCount := len(parts)
+	interval := float64(m.RampIntervalSec)
+	rps := float64(m.RPS)
+	if stepsCount == 0 || interval <= 0 || rps <= 0 {
+		return 0
+	}
+	ratios := make([]float64, 0, stepsCount)
 	for _, p := range parts {
 		v, err := strconv.ParseFloat(strings.TrimSpace(p), 64)
 		if err != nil {
@@ -318,25 +327,36 @@ func expectedShadows(steps string, intervalSec, rps int, elapsedSec float64) flo
 		}
 		ratios = append(ratios, v)
 	}
-	if len(ratios) == 0 || intervalSec <= 0 || rps <= 0 {
-		return 0
+	ratioAt := func(i int) float64 {
+		switch m.RampMode {
+		case "fixed":
+			return m.RampFixed
+		case "linear":
+			return m.RampLinearTarget * float64(i+1) / float64(stepsCount)
+		default:
+			return ratios[i]
+		}
 	}
-	interval := float64(intervalSec)
+
+	rampDur := float64(stepsCount) * interval
+	rampTime := elapsedSec
+	if rampTime > rampDur {
+		rampTime = rampDur
+	}
 	var expected float64
-	t := elapsedSec
-	for _, r := range ratios {
-		if t <= 0 {
+	for i := 0; i < stepsCount; i++ {
+		d := interval
+		if rampTime < d {
+			d = rampTime
+		}
+		if d <= 0 {
 			break
 		}
-		d := interval
-		if t < d {
-			d = t
-		}
-		expected += float64(rps) * r * d
-		t -= interval
+		expected += rps * ratioAt(i) * d
+		rampTime -= interval
 	}
-	if t > 0 {
-		expected += float64(rps) * ratios[len(ratios)-1] * t
+	if hold := elapsedSec - rampDur; hold > 0 {
+		expected += rps * hold
 	}
 	return expected
 }

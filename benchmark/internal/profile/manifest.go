@@ -74,6 +74,9 @@ type Manifest struct {
 	ZKContainer      string                  `json:"zkContainer,omitempty"`
 	ZKPauseSec       int                     `json:"zkPauseSec,omitempty"`
 	RouteReps        int                     `json:"routeReps,omitempty"`
+	RampMode         string                  `json:"coordRampMode,omitempty"`
+	RampFixed        float64                 `json:"coordRampFixed,omitempty"`
+	RampLinearTarget float64                 `json:"coordRampLinearTarget,omitempty"`
 	EnvProfileName   string                  `json:"envProfileName,omitempty"`
 	TargetInst       string                  `json:"targetInstanceId"`
 	ActiveInst       string                  `json:"activeInstanceId"`
@@ -214,6 +217,15 @@ func LoadFromEnv() (Manifest, error) {
 	}
 	if m.RouteReps < 1 {
 		return m, fmt.Errorf("DWSS_BENCH_ROUTE_REPS must be >= 1")
+	}
+	if m.RampMode, err = envcfg.OptionalString("DWSS_BENCH_COORD_RAMP_MODE", "steps"); err != nil {
+		return m, err
+	}
+	if m.RampFixed, err = envcfg.OptionalFloat("DWSS_BENCH_COORD_RAMP_FIXED", 1.0); err != nil {
+		return m, err
+	}
+	if m.RampLinearTarget, err = envcfg.OptionalFloat("DWSS_BENCH_COORD_RAMP_LINEAR_TARGET", 1.0); err != nil {
+		return m, err
 	}
 	if m.PostLoadSettleMs, err = envcfg.OptionalInt("DWSS_BENCH_POST_LOAD_SETTLE_MS", 3000); err != nil {
 		return m, err
