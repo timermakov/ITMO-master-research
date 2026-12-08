@@ -1,7 +1,6 @@
 package routes
 
 import (
-	"context"
 	"sort"
 	"sync"
 	"time"
@@ -99,36 +98,32 @@ func (r *Recorder) Totals() (ok, failed int64) {
 	return ok, failed
 }
 
-// RunWorkers drives n executors in parallel at a combined rate of rps until ctx
-// ends. Each worker issues requests sequentially at rps/n.
-func RunWorkers(ctx context.Context, execs []Executor, path string, rps int, rec *Recorder) {
-	if len(execs) == 0 || rps <= 0 {
-		return
+// Timeline returns per-second (ok, failed) counts relative to start.
+func (r *Recorder) Timeline(start time.Time) [][3]int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	buckets := map[int64][2]int64{}
+	var maxSec int64
+	for _, e := range r.events {
+		sec := int64(e.At.Sub(start).Seconds())
+		if sec < 0 {
+			sec = 0
+		}
+		if sec > maxSec {
+			maxSec = sec
+		}
+		b := buckets[sec]
+		if e.OK {
+			b[0]++
+		} else {
+			b[1]++
+		}
+		buckets[sec] = b
 	}
-	var wg sync.WaitGroup
-	for _, ex := range execs {
-		wg.Add(1)
-		go func(ex Executor) {
-			defer wg.Done()
-			interval := time.Duration(float64(time.Second) * float64(len(execs)) / float64(rps))
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-				}
-				start := time.Now()
-				status, serverNs, err := ex.Do(ctx, path)
-				rec.Add(time.Since(start), serverNs, err == nil && status == 200)
-				if d := time.Since(start); d < interval {
-					select {
-					case <-time.After(interval - d):
-					case <-ctx.Done():
-						return
-					}
-				}
-			}
-		}(ex)
+	out := make([][3]int64, 0, maxSec+1)
+	for sec := int64(0); sec <= maxSec; sec++ {
+		b := buckets[sec]
+		out = append(out, [3]int64{sec, b[0], b[1]})
 	}
-	wg.Wait()
+	return out
 }

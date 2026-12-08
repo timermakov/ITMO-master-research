@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/itmo-vkr/dwss/benchmark/internal/cold"
@@ -185,7 +184,9 @@ func RunRouteScenario(ctx context.Context, m profile.Manifest, route string) (Ro
 		return res, err
 	}
 
-	execs, closers, err := buildExecutors(ctx, m, route)
+	rec := routes.NewRecorder()
+
+	attacks, closers, err := buildAttacks(ctx, m, route, rec)
 	if err != nil {
 		return res, err
 	}
@@ -203,12 +204,10 @@ func RunRouteScenario(ctx context.Context, m profile.Manifest, route string) (Ro
 	sessionStart := time.Now()
 	log.Printf("[%s] session %s started; clients=%d rps=%d", res.Scenario, sid, m.Clients, m.RPS)
 
-	rec := routes.NewRecorder()
-	path := fmt.Sprintf("/work?seed=%d&samples=%d", m.Seed, m.Samples)
 	loadCtx, cancel := context.WithTimeout(ctx, time.Duration(m.TotalLoadSec()+90)*time.Second)
 	done := make(chan struct{})
 	go func() {
-		routes.RunWorkers(loadCtx, execs, path, m.RPS, rec)
+		routes.RunVegeta(loadCtx, attacks)
 		close(done)
 	}()
 
@@ -263,20 +262,17 @@ func RunRouteScenario(ctx context.Context, m profile.Manifest, route string) (Ro
 	return res, nil
 }
 
-func buildExecutors(ctx context.Context, m profile.Manifest, route string) ([]routes.Executor, []func(), error) {
+func buildAttacks(ctx context.Context, m profile.Manifest, route string, rec *routes.Recorder) ([]*routes.Attack, []func(), error) {
+	path := fmt.Sprintf("/work?seed=%d&samples=%d", m.Seed, m.Samples)
 	switch route {
 	case "p":
-		execs := make([]routes.Executor, 0, m.Clients)
-		for i := 0; i < m.Clients; i++ {
-			execs = append(execs, routes.NewProxyExecutor(m.ProxyURL))
-		}
-		return execs, nil, nil
+		return routes.ProxyAttacks(m.ProxyURL, path, m.Clients, m.RPS, rec), nil, nil
 	case "c":
-		execs, closers, err := routes.BuildClientExecutors(ctx, m.ZKEndpoints, m.ServiceName, m.Clients, resolveFromManifest(m))
+		attacks, closers, err := routes.ClientAttacks(ctx, m.ZKEndpoints, m.ServiceName, path, m.Clients, m.RPS, resolveFromManifest(m), rec)
 		if err != nil {
 			return nil, nil, err
 		}
-		return execs, closers, nil
+		return attacks, closers, nil
 	default:
 		return nil, nil, fmt.Errorf("unknown route %q", route)
 	}
@@ -375,7 +371,8 @@ func RunFailureScenario(ctx context.Context, m profile.Manifest, scenario string
 		res.PauseSec = m.ZKPauseSec
 	}
 
-	execs, closers, err := buildExecutors(ctx, m, route)
+	rec := routes.NewRecorder()
+	attacks, closers, err := buildAttacks(ctx, m, route, rec)
 	if err != nil {
 		return res, err
 	}
@@ -385,8 +382,6 @@ func RunFailureScenario(ctx context.Context, m profile.Manifest, scenario string
 		}
 	}()
 
-	rec := routes.NewRecorder()
-	path := fmt.Sprintf("/work?seed=%d&samples=%d", m.Seed, m.Samples)
 	loadStart := time.Now()
 
 	failAt := loadStart.Add(10 * time.Second)
@@ -398,38 +393,24 @@ func RunFailureScenario(ctx context.Context, m profile.Manifest, scenario string
 
 	loadCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
-	victimCtx, victimCancel := context.WithCancel(ctx)
 	go func() {
-		if scenario == "fail-client" && len(execs) > 1 {
-			survivors := execs[:len(execs)-1]
-			victim := execs[len(execs)-1:]
-			var wg sync.WaitGroup
-			wg.Add(2)
-			go func() {
-				defer wg.Done()
-				routes.RunWorkers(loadCtx, survivors, path, m.RPS*(len(execs)-1)/len(execs), rec)
-			}()
-			go func() {
-				defer wg.Done()
-				routes.RunWorkers(victimCtx, victim, path, m.RPS/len(execs), rec)
-			}()
-			wg.Wait()
-		} else {
-			routes.RunWorkers(loadCtx, execs, path, m.RPS, rec)
-		}
+		routes.RunVegeta(loadCtx, attacks)
 		close(done)
 	}()
 
+	var victim *routes.Attack
+	if strings.HasPrefix(scenario, "fail-client") && len(attacks) > 1 {
+		victim = attacks[len(attacks)-1]
+	}
+
 	if !sleepUntil(ctx, failAt) {
 		cancel()
-		victimCancel()
 		<-done
 		return res, ctx.Err()
 	}
-	injectErr := injectFault(scenario, m, victimCancel)
+	injectErr := injectFault(scenario, m, victim)
 	if injectErr != nil {
 		cancel()
-		victimCancel()
 		<-done
 		return res, injectErr
 	}
@@ -437,7 +418,6 @@ func RunFailureScenario(ctx context.Context, m profile.Manifest, scenario string
 
 	if !sleepUntil(ctx, recoverAt) {
 		cancel()
-		victimCancel()
 		<-done
 		return res, ctx.Err()
 	}
@@ -447,7 +427,6 @@ func RunFailureScenario(ctx context.Context, m profile.Manifest, scenario string
 
 	sleepUntil(ctx, endAt)
 	cancel()
-	victimCancel()
 	<-done
 	res.LoadgenDurationMs = time.Since(loadStart).Milliseconds()
 
@@ -484,12 +463,14 @@ func failureRoute(scenario string) (string, error) {
 }
 
 // injectFault applies the failure: stop proxy, stop one client, or pause ZooKeeper.
-func injectFault(scenario string, m profile.Manifest, victimCancel context.CancelFunc) error {
+func injectFault(scenario string, m profile.Manifest, victim *routes.Attack) error {
 	switch scenario {
 	case "fail-proxy":
 		return docker("stop", m.ProxyContainer)
 	case "fail-client-p", "fail-client-c":
-		victimCancel()
+		if victim != nil {
+			victim.Stop()
+		}
 		return nil
 	case "fail-zk-p", "fail-zk-c":
 		return docker("pause", m.ZKContainer)
