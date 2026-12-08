@@ -110,3 +110,25 @@ func RequiredCSV(key string) ([]string, error) {
 	}
 	return out, nil
 }
+
+// OptionalString reads a string env var or returns the default when unset/empty.
+func OptionalString(key, defaultValue string) (string, error) {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return defaultValue, nil
+	}
+	return value, nil
+}
+
+// OptionalFloat reads a float64 env var or returns the default when unset/empty.
+func OptionalFloat(key string, defaultValue float64) (float64, error) {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return defaultValue, nil
+	}
+	out, err := strconv.ParseFloat(value, 64)
+	if err != nil {
+		return 0, fmt.Errorf("environment variable %q: %w", key, err)
+	}
+	return out, nil
+}

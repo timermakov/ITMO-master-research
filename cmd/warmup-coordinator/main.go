@@ -19,13 +19,16 @@ import (
 )
 
 const (
-	envHTTPAddr     = "DWSS_COORD_HTTP_ADDR"
-	envZKEndpoints  = "DWSS_COORD_ZK_ENDPOINTS"
-	envServiceName  = "DWSS_COORD_SERVICE_NAME"
-	envRampInterval = "DWSS_COORD_RAMP_INTERVAL_SEC"
-	envRampSteps    = "DWSS_COORD_RAMP_STEPS"
-	envHoldMaxSec   = "DWSS_COORD_HOLD_MAX_SEC"
-	envShutdownSec  = "DWSS_COORD_SHUTDOWN_SEC"
+	envHTTPAddr         = "DWSS_COORD_HTTP_ADDR"
+	envZKEndpoints      = "DWSS_COORD_ZK_ENDPOINTS"
+	envServiceName      = "DWSS_COORD_SERVICE_NAME"
+	envRampInterval     = "DWSS_COORD_RAMP_INTERVAL_SEC"
+	envRampSteps        = "DWSS_COORD_RAMP_STEPS"
+	envRampMode         = "DWSS_COORD_RAMP_MODE"
+	envRampFixed        = "DWSS_COORD_RAMP_FIXED"
+	envRampLinearTarget = "DWSS_COORD_RAMP_LINEAR_TARGET"
+	envHoldMaxSec       = "DWSS_COORD_HOLD_MAX_SEC"
+	envShutdownSec      = "DWSS_COORD_SHUTDOWN_SEC"
 )
 
 type session struct {
@@ -37,14 +40,17 @@ type session struct {
 }
 
 type coordinator struct {
-	log      *slog.Logger
-	conn     *zk.Conn
-	service  string
-	interval time.Duration
-	steps    []float64
-	holdMax  time.Duration
-	mu       sync.Mutex
-	sessions map[string]*session
+	log          *slog.Logger
+	conn         *zk.Conn
+	service      string
+	interval     time.Duration
+	steps        []float64
+	mode         string
+	fixed        float64
+	linearTarget float64
+	holdMax      time.Duration
+	mu           sync.Mutex
+	sessions     map[string]*session
 }
 
 func main() {
@@ -90,6 +96,25 @@ func main() {
 		logger.Error("ramp steps", slog.String("err", err.Error()))
 		os.Exit(1)
 	}
+	mode, err := envcfg.OptionalString(envRampMode, "steps")
+	if err != nil {
+		logger.Error("ramp mode", slog.String("err", err.Error()))
+		os.Exit(1)
+	}
+	if mode != "steps" && mode != "fixed" && mode != "linear" {
+		logger.Error("ramp mode must be steps|fixed|linear", slog.String("mode", mode))
+		os.Exit(1)
+	}
+	fixed, err := envcfg.OptionalFloat(envRampFixed, 1.0)
+	if err != nil {
+		logger.Error("ramp fixed", slog.String("err", err.Error()))
+		os.Exit(1)
+	}
+	linearTarget, err := envcfg.OptionalFloat(envRampLinearTarget, 1.0)
+	if err != nil {
+		logger.Error("ramp linear target", slog.String("err", err.Error()))
+		os.Exit(1)
+	}
 
 	conn, _, err := zk.Connect(endpoints, time.Duration(shutdownSec)*time.Second)
 	if err != nil {
@@ -99,13 +124,16 @@ func main() {
 	defer conn.Close()
 
 	c := &coordinator{
-		log:      logger,
-		conn:     conn,
-		service:  service,
-		interval: time.Duration(intervalSec) * time.Second,
-		steps:    steps,
-		holdMax:  time.Duration(holdMaxSec) * time.Second,
-		sessions: make(map[string]*session),
+		log:          logger,
+		conn:         conn,
+		service:      service,
+		interval:     time.Duration(intervalSec) * time.Second,
+		steps:        steps,
+		mode:         mode,
+		fixed:        fixed,
+		linearTarget: linearTarget,
+		holdMax:      time.Duration(holdMaxSec) * time.Second,
+		sessions:     make(map[string]*session),
 	}
 
 	mux := http.NewServeMux()
@@ -178,6 +206,20 @@ func (c *coordinator) createSession(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(s)
 }
 
+// ratioAt returns the mirror ratio for ramp step i according to the mode:
+// steps = explicit schedule; fixed = constant; linear = uniform growth up to
+// the target over len(steps) intervals.
+func (c *coordinator) ratioAt(i int) float64 {
+	switch c.mode {
+	case "fixed":
+		return c.fixed
+	case "linear":
+		return c.linearTarget * float64(i+1) / float64(len(c.steps))
+	default:
+		return c.steps[i]
+	}
+}
+
 func (c *coordinator) runRamp(ctx context.Context, sessionID, target, active string, readyAfter int) {
 	cfg := warmkit.MirrorConfig{
 		Enabled:          true,
@@ -189,15 +231,15 @@ func (c *coordinator) runRamp(ctx context.Context, sessionID, target, active str
 	_ = warmkit.WriteMirrorConfig(c.conn, c.service, cfg)
 	holdDeadline := time.Now().Add(c.holdMax)
 
-	for _, ratio := range c.steps {
+	for i := 0; i < len(c.steps); i++ {
 		select {
 		case <-ctx.Done():
 			return
 		default:
 		}
-		cfg.Ratio = ratio
+		cfg.Ratio = c.ratioAt(i)
 		_ = warmkit.WriteMirrorConfig(c.conn, c.service, cfg)
-		c.log.Info("ramp", slog.Float64("ratio", ratio), slog.String("session", sessionID))
+		c.log.Info("ramp", slog.Float64("ratio", cfg.Ratio), slog.String("session", sessionID))
 		time.Sleep(c.interval)
 
 		if c.instanceReady(target) {
