@@ -2,6 +2,7 @@ package experiment
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/itmo-vkr/dwss/benchmark/internal/cold"
@@ -151,6 +153,7 @@ type RouteResult struct {
 	TFirstNs           int64          `json:"tFirstNs"`
 	Series             []probe.Sample `json:"series,omitempty"`
 	Timeline           [][3]int64     `json:"timeline,omitempty"`
+	ResourceStats      []ContainerStat `json:"resourceStats,omitempty"`
 }
 
 // FailureResult is the outcome of one failure scenario (fail-*).
@@ -202,6 +205,11 @@ func RunRouteScenario(ctx context.Context, m profile.Manifest, route string) (Ro
 	}
 	res.SessionID = sid
 	sessionStart := time.Now()
+
+	var statMu sync.Mutex
+	statCtx, stopStats := context.WithCancel(ctx)
+	defer stopStats()
+	go sampleContainers(statCtx, sessionStart, &res.ResourceStats, &statMu)
 	log.Printf("[%s] session %s started; clients=%d rps=%d", res.Scenario, sid, m.Clients, m.RPS)
 
 	loadCtx, cancel := context.WithTimeout(ctx, time.Duration(m.TotalLoadSec()+90)*time.Second)
@@ -221,6 +229,7 @@ func RunRouteScenario(ctx context.Context, m profile.Manifest, route string) (Ro
 
 	cancel()
 	<-done
+	stopStats()
 	res.LoadgenDurationMs = time.Since(sessionStart).Milliseconds()
 
 	if err := coord.CompleteSession(m.CoordURL, sid); err != nil {
@@ -527,5 +536,62 @@ func sleepUntil(ctx context.Context, t time.Time) bool {
 		return true
 	case <-ctx.Done():
 		return false
+	}
+}
+
+// ContainerStat is one docker stats sample of a stand container.
+type ContainerStat struct {
+	Sec        float64 `json:"sec"`
+	Name       string  `json:"name"`
+	CPUPercent float64 `json:"cpuPercent"`
+	MemMiB     float64 `json:"memMiB"`
+}
+
+// sampleContainers records docker stats for the stand containers every second
+// until ctx ends. Sampling errors are skipped silently (metrics best-effort).
+func sampleContainers(ctx context.Context, start time.Time, out *[]ContainerStat, mu *sync.Mutex) {
+	names := os.Getenv("DWSS_BENCH_STAT_CONTAINERS")
+	if names == "" {
+		names = "deploy-loaded-service-active-1,deploy-loaded-service-warmup-1,deploy-mirror-proxy-1"
+	}
+	containers := strings.Split(names, ",")
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		args := append([]string{"stats", "--no-stream", "--format", "{{json .}}"}, containers...)
+		cmd := exec.Command("docker", args...)
+		raw, err := cmd.Output()
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+			var row struct {
+				Name     string `json:"Name"`
+				CPUPerc  string `json:"CPUPerc"`
+				MemUsage string `json:"MemUsage"`
+			}
+			if json.Unmarshal([]byte(line), &row) != nil {
+				continue
+			}
+			cpu, _ := strconv.ParseFloat(strings.TrimSuffix(row.CPUPerc, "%"), 64)
+			memParts := strings.Fields(row.MemUsage)
+			var mem float64
+			if len(memParts) > 0 {
+				mem, _ = strconv.ParseFloat(strings.TrimSuffix(memParts[0], "MiB"), 64)
+			}
+			mu.Lock()
+			*out = append(*out, ContainerStat{
+				Sec:        time.Since(start).Seconds(),
+				Name:       row.Name,
+				CPUPercent: cpu,
+				MemMiB:     mem,
+			})
+			mu.Unlock()
+		}
 	}
 }
