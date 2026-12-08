@@ -264,7 +264,7 @@ func RunRouteScenario(ctx context.Context, m profile.Manifest, route string) (Ro
 		return res, err
 	}
 	res.ShadowCountAtProbe = snap.Warmkit.ShadowCount
-	res.ShadowExpected = expectedShadows(m, float64(res.LoadgenDurationMs)/1000)
+	res.ShadowExpected = expectedShadows(m, float64(res.LoadgenDurationMs)/1000, float64(res.TReadyMs)/1000)
 	if res.ShadowExpected > 0 {
 		res.ShadowFidelity = float64(res.ShadowCountAtProbe) / res.ShadowExpected
 	}
@@ -323,10 +323,11 @@ func hostOf(raw string) string {
 	return u.Host
 }
 
-// expectedShadows integrates the coordinator ramp over the load duration:
-// each ramp step lasts one interval, then the coordinator holds ratio 1.0.
-// The ramp shape follows the configured mode: steps, fixed, or linear.
-func expectedShadows(m profile.Manifest, elapsedSec float64) float64 {
+// expectedShadows integrates the coordinator ramp over the load duration.
+// The coordinator ramps by schedule until the instance is ready (tReadySec),
+// then holds ratio 1.0 until the session is completed; the ramp shape follows
+// the configured mode: steps, fixed, or linear.
+func expectedShadows(m profile.Manifest, elapsedSec, tReadySec float64) float64 {
 	parts := strings.Split(m.RampSteps, ",")
 	stepsCount := len(parts)
 	interval := float64(m.RampIntervalSec)
@@ -353,10 +354,12 @@ func expectedShadows(m profile.Manifest, elapsedSec float64) float64 {
 		}
 	}
 
-	rampDur := float64(stepsCount) * interval
-	rampTime := elapsedSec
-	if rampTime > rampDur {
-		rampTime = rampDur
+	rampTime := tReadySec
+	if rampTime > elapsedSec {
+		rampTime = elapsedSec
+	}
+	if maxRamp := float64(stepsCount) * interval; rampTime > maxRamp {
+		rampTime = maxRamp
 	}
 	var expected float64
 	for i := 0; i < stepsCount; i++ {
@@ -370,7 +373,7 @@ func expectedShadows(m profile.Manifest, elapsedSec float64) float64 {
 		expected += rps * ratioAt(i) * d
 		rampTime -= interval
 	}
-	if hold := elapsedSec - rampDur; hold > 0 {
+	if hold := elapsedSec - tReadySec; hold > 0 {
 		expected += rps * hold
 	}
 	return expected
