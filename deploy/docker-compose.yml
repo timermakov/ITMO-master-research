@@ -75,6 +75,10 @@ services:
       dockerfile: cmd/warmup-coordinator/Dockerfile
     env_file:
       - ../.env.local
+    environment:
+      DWSS_COORD_RAMP_MODE: ${DWSS_COORD_RAMP_MODE:-steps}
+      DWSS_COORD_RAMP_FIXED: ${DWSS_COORD_RAMP_FIXED:-1.0}
+      DWSS_COORD_RAMP_LINEAR_TARGET: ${DWSS_COORD_RAMP_LINEAR_TARGET:-1.0}
     ports:
       - "${DWSS_COORD_HOST_PORT}:${DWSS_COORD_CONTAINER_PORT}"
     restart: unless-stopped
