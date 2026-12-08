@@ -77,6 +77,7 @@ type Manifest struct {
 	RampMode         string                  `json:"coordRampMode,omitempty"`
 	RampFixed        float64                 `json:"coordRampFixed,omitempty"`
 	RampLinearTarget float64                 `json:"coordRampLinearTarget,omitempty"`
+	FixedWindowSec   int                     `json:"fixedWindowSec,omitempty"`
 	EnvProfileName   string                  `json:"envProfileName,omitempty"`
 	TargetInst       string                  `json:"targetInstanceId"`
 	ActiveInst       string                  `json:"activeInstanceId"`
@@ -226,6 +227,12 @@ func LoadFromEnv() (Manifest, error) {
 	}
 	if m.RampLinearTarget, err = envcfg.OptionalFloat("DWSS_BENCH_COORD_RAMP_LINEAR_TARGET", 1.0); err != nil {
 		return m, err
+	}
+	if m.FixedWindowSec, err = envcfg.OptionalInt("DWSS_BENCH_FIXED_WINDOW_SEC", 0); err != nil {
+		return m, err
+	}
+	if m.FixedWindowSec < 0 {
+		return m, fmt.Errorf("DWSS_BENCH_FIXED_WINDOW_SEC must be >= 0")
 	}
 	if m.PostLoadSettleMs, err = envcfg.OptionalInt("DWSS_BENCH_POST_LOAD_SETTLE_MS", 3000); err != nil {
 		return m, err

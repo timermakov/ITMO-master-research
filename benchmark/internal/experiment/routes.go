@@ -227,6 +227,16 @@ func RunRouteScenario(ctx context.Context, m profile.Manifest, route string) (Ro
 	res.TReadyMs = time.Since(sessionStart).Milliseconds()
 	log.Printf("[%s] session %s holding at %dms", res.Scenario, sid, res.TReadyMs)
 
+	if m.FixedWindowSec > 0 {
+		windowEnd := sessionStart.Add(time.Duration(m.FixedWindowSec) * time.Second)
+		log.Printf("[%s] fixed window: holding load until %ds", res.Scenario, m.FixedWindowSec)
+		if !sleepUntil(ctx, windowEnd) {
+			cancel()
+			<-done
+			return res, ctx.Err()
+		}
+	}
+
 	cancel()
 	<-done
 	stopStats()
