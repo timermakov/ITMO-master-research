@@ -16,7 +16,7 @@ import (
 	"github.com/itmo-vkr/dwss/warmkit"
 )
 
-const ProtocolVersion = "3"
+const ProtocolVersion = "4"
 
 const minRuns = 5
 
