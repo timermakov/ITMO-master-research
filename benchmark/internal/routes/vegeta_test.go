@@ -1,8 +1,10 @@
 package routes
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -35,5 +37,38 @@ func TestCaptureTransportLatencyIncludesResponseBody(t *testing.T) {
 	ok, failed := rec.Totals()
 	if ok != 1 || failed != 0 {
 		t.Fatalf("ok/failed = %d/%d, want 1/0", ok, failed)
+	}
+}
+
+func TestHTTPAttacksMaxWorkersBoundsConcurrency(t *testing.T) {
+	var current int64
+	var maximum int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		active := atomic.AddInt64(&current, 1)
+		defer atomic.AddInt64(&current, -1)
+		for {
+			old := atomic.LoadInt64(&maximum)
+			if active <= old || atomic.CompareAndSwapInt64(&maximum, old, active) {
+				break
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"duration_ns":100}`))
+	}))
+	defer server.Close()
+
+	rec := NewRecorder()
+	attacks := httpAttacks(server.URL, "/work", 1, 200, 2*time.Second, 4, rec)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		RunVegeta(ctx, attacks)
+		close(done)
+	}()
+	time.Sleep(150 * time.Millisecond)
+	cancel()
+	<-done
+	if got := atomic.LoadInt64(&maximum); got > 4 {
+		t.Fatalf("concurrent requests = %d, want at most 4", got)
 	}
 }
