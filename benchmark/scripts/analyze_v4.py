@@ -21,6 +21,8 @@ def load_runs(base):
             payload = json.load(source)
         manifest = payload["manifest"]
         for result in payload.get("routes") or []:
+            cpu_samples = result.get("benchCpu") or []
+            runtime_samples = result.get("benchRuntime") or []
             relative = os.path.relpath(os.path.dirname(path), base)
             match = re.search(r"r(\d+)-rps(\d+)-c(\d+)-", relative)
             rep = int(match.group(1)) if match else None
@@ -52,6 +54,13 @@ def load_runs(base):
                 "shadowFidelity": result.get("shadowFidelity", 0),
                 "drainCompleted": result.get("drainCompleted", 0),
                 "errorBreakdown": result.get("errorBreakdown") or {},
+                "errorExamples": result.get("errorExamples") or {},
+                "shadowSent": result.get("shadowSent", 0),
+                "shadowErrors": result.get("shadowErrors", 0),
+                "shadowDropped": result.get("shadowDropped", 0),
+                "benchCoresMedian": statistics.median(sample["cores"] for sample in cpu_samples) if cpu_samples else None,
+                "goroutinesMax": max((sample["goroutines"] for sample in runtime_samples), default=0),
+                "gcPauseDeltaMs": runtime_samples[-1]["gcPauseTotalMs"] - runtime_samples[0]["gcPauseTotalMs"] if len(runtime_samples) > 1 else 0,
                 "environmentIssue": False,
             })
     return runs
@@ -90,8 +99,8 @@ def aggregate(runs):
             "runs": len(values), "validRuns": len(clean),
             "excludedRuns": len(values) - len(clean),
         }
-        for field in ["offeredRps", "errorShare", "p50Ns", "p95Ns", "p99Ns", "serverP50Ns", "serverP99Ns", "tReadyMs", "shadowFidelity"]:
-            series = [run[field] for run in clean]
+        for field in ["offeredRps", "errorShare", "p50Ns", "p95Ns", "p99Ns", "serverP50Ns", "serverP99Ns", "tReadyMs", "shadowFidelity", "shadowSent", "shadowErrors", "shadowDropped", "benchCoresMedian", "goroutinesMax", "gcPauseDeltaMs"]:
+            series = [run.get(field) for run in clean if run.get(field) is not None]
             item[field + "Median"] = median(series)
             item[field + "Min"] = min(series) if series else None
             item[field + "Max"] = max(series) if series else None
@@ -152,6 +161,7 @@ def write_csv(path, runs):
         "scenario", "route", "rps", "clients", "ratio", "valid", "environmentIssue",
         "requestsStarted", "offeredRps", "errorShare", "p50Ns", "p95Ns", "p99Ns",
         "serverP50Ns", "serverP99Ns", "tReadyMs", "shadowFidelity", "drainCompleted",
+        "shadowSent", "shadowErrors", "shadowDropped", "benchCoresMedian", "goroutinesMax", "gcPauseDeltaMs",
     ]
     with open(path, "w", encoding="utf-8", newline="") as target:
         writer = csv.DictWriter(target, fieldnames=fields, extrasaction="ignore")
