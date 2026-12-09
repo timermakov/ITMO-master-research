@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	vegeta "github.com/tsenart/vegeta/v12/lib"
 	"github.com/itmo-vkr/dwss/clientroute"
+	vegeta "github.com/tsenart/vegeta/v12/lib"
 )
 
 // Attack is one vegeta-driven load client.
@@ -36,53 +36,79 @@ type captureTransport struct {
 func (t *captureTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	start := time.Now()
 	resp, err := t.base.RoundTrip(req)
+	if err != nil || resp == nil {
+		t.rec.Add(start, time.Since(start), 0, 0, err)
+		return nil, err
+	}
+	var b []byte
+	if resp.Body != nil {
+		b, err = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+	}
 	lat := time.Since(start)
-	if resp == nil {
-		t.rec.Add(lat, 0, false)
+	if err != nil {
+		t.rec.Add(start, lat, 0, resp.StatusCode, err)
 		return nil, err
 	}
 	var serverNs int64
-	if resp.StatusCode == http.StatusOK && resp.Body != nil {
-		b, _ := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
 		var parsed struct {
 			DurationNs int64 `json:"duration_ns"`
 		}
 		_ = json.Unmarshal(b, &parsed)
 		serverNs = parsed.DurationNs
-		resp.Body = io.NopCloser(bytes.NewReader(b))
 	}
-	t.rec.Add(lat, serverNs, err == nil && resp.StatusCode == http.StatusOK)
-	return resp, err
+	t.rec.Add(start, lat, serverNs, resp.StatusCode, nil)
+	resp.Body = io.NopCloser(bytes.NewReader(b))
+	return resp, nil
+}
+
+func distributeRate(n, rps int) []int {
+	if n <= 0 {
+		return nil
+	}
+	rates := make([]int, n)
+	base, remainder := rps/n, rps%n
+	for i := range rates {
+		rates[i] = base
+		if i < remainder {
+			rates[i]++
+		}
+	}
+	return rates
 }
 
 // ProxyAttacks builds n vegeta attackers hitting the proxy (route P).
-func ProxyAttacks(proxyURL, path string, n, rps int, rec *Recorder) []*Attack {
+func ProxyAttacks(proxyURL, path string, n, rps int, timeout time.Duration, rec *Recorder) []*Attack {
 	out := make([]*Attack, 0, n)
+	rates := distributeRate(n, rps)
 	tg := vegeta.NewStaticTargeter(vegeta.Target{Method: http.MethodGet, URL: proxyURL + path})
 	for i := 0; i < n; i++ {
 		atk := vegeta.NewAttacker(vegeta.Client(&http.Client{
-			Timeout:   30 * time.Second,
+			Timeout:   timeout,
 			Transport: &captureTransport{base: http.DefaultTransport, rec: rec},
 		}))
-		out = append(out, &Attack{atk: atk, tg: tg, freq: rps / n})
+		out = append(out, &Attack{atk: atk, tg: tg, freq: rates[i]})
 	}
 	return out
 }
 
 // ClientAttacks builds n vegeta attackers routed through clientroute (route C).
-func ClientAttacks(ctx context.Context, zkEndpoints []string, service, path string, n, rps int, resolveAddr func(string) string, rec *Recorder) ([]*Attack, []func(), error) {
+func ClientAttacks(ctx context.Context, zkEndpoints []string, service, path string, n, rps int, timeout time.Duration, shadowMaxInFlight int, resolveAddr func(string) string, rec *Recorder) ([]*Attack, []func(), error) {
 	if n < 1 {
 		return nil, nil, fmt.Errorf("clients must be >= 1")
 	}
 	out := make([]*Attack, 0, n)
 	closers := make([]func(), 0, n)
+	rates := distributeRate(n, rps)
 	tg := vegeta.NewStaticTargeter(vegeta.Target{Method: http.MethodGet, URL: "http://clientroute" + path})
 	for i := 0; i < n; i++ {
 		src := clientroute.NewZKSource(zkEndpoints, service, 10*time.Second, nil)
 		c, err := clientroute.NewClient(ctx, clientroute.Config{
-			ClientID:    fmt.Sprintf("client-%d", i+1),
-			ResolveAddr: resolveAddr,
+			ClientID:          fmt.Sprintf("client-%d", i+1),
+			HTTPTimeout:       timeout,
+			ShadowMaxInFlight: shadowMaxInFlight,
+			ResolveAddr:       resolveAddr,
 		}, src)
 		if err != nil {
 			for _, cl := range closers {
@@ -90,12 +116,27 @@ func ClientAttacks(ctx context.Context, zkEndpoints []string, service, path stri
 			}
 			return nil, nil, err
 		}
+		readyCtx, cancelReady := context.WithTimeout(ctx, 10*time.Second)
+		err = c.WaitReady(readyCtx)
+		cancelReady()
+		if err == nil && len(c.Instances()) == 0 {
+			err = fmt.Errorf("client-%d: initial topology is empty", i+1)
+		}
+		if err != nil {
+			_ = c.Close()
+			for _, cl := range closers {
+				cl()
+			}
+			return nil, nil, fmt.Errorf("client-%d initial sync: %w", i+1, err)
+		}
 		tr := &clientroute.Transport{
-			Client:   c,
-			OnResult: func(lat time.Duration, serverNs int64, ok bool) { rec.Add(lat, serverNs, ok) },
+			Client: c,
+			OnResult: func(res clientroute.Result) {
+				rec.Add(res.StartedAt, res.Latency, res.ServerNs, res.Status, res.Err)
+			},
 		}
 		atk := vegeta.NewAttacker(vegeta.Client(&http.Client{Transport: tr}))
-		out = append(out, &Attack{atk: atk, tg: tg, freq: rps / n})
+		out = append(out, &Attack{atk: atk, tg: tg, freq: rates[i]})
 		closers = append(closers, func() { _ = c.Close() })
 	}
 	return out, closers, nil

@@ -32,6 +32,8 @@ type Config struct {
 	HTTPTimeout time.Duration
 	// MaxAttempts bounds primary retries across known instances (>= 1).
 	MaxAttempts int
+	// ShadowMaxInFlight bounds concurrent shadow requests. Excess copies are dropped.
+	ShadowMaxInFlight int
 	// ResolveAddr optionally rewrites cluster-internal instance addresses
 	// (for clients running outside the cluster network). Nil means identity.
 	ResolveAddr func(string) string
@@ -60,8 +62,16 @@ type Client struct {
 
 	metrics *metrics
 
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	readyMu       sync.Mutex
+	instancesSeen bool
+	mirrorSeen    bool
+	readyCh       chan struct{}
+	readyOnce     sync.Once
+	shadowSlots   chan struct{}
+
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
+	shadowWG sync.WaitGroup
 }
 
 // NewClient subscribes to the source and returns a ready client.
@@ -75,6 +85,9 @@ func NewClient(ctx context.Context, cfg Config, src Source) (*Client, error) {
 	if cfg.MaxAttempts < 1 {
 		cfg.MaxAttempts = 1
 	}
+	if cfg.ShadowMaxInFlight <= 0 {
+		cfg.ShadowMaxInFlight = 64
+	}
 	instCh, err := src.WatchInstances(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("watch instances: %w", err)
@@ -84,12 +97,14 @@ func NewClient(ctx context.Context, cfg Config, src Source) (*Client, error) {
 		return nil, fmt.Errorf("watch mirror: %w", err)
 	}
 	c := &Client{
-		cfg:       cfg,
-		src:       src,
-		http:      &http.Client{Timeout: cfg.HTTPTimeout},
-		rand:      rand.New(rand.NewSource(time.Now().UnixNano())),
-		instances: map[string]warmkit.InstanceRecord{},
-		metrics:   newMetrics(cfg.ClientID),
+		cfg:         cfg,
+		src:         src,
+		http:        &http.Client{Timeout: cfg.HTTPTimeout},
+		rand:        rand.New(rand.NewSource(time.Now().UnixNano())),
+		instances:   map[string]warmkit.InstanceRecord{},
+		metrics:     newMetrics(cfg.ClientID),
+		readyCh:     make(chan struct{}),
+		shadowSlots: make(chan struct{}, cfg.ShadowMaxInFlight),
 	}
 	watchCtx, cancel := context.WithCancel(context.Background())
 	c.cancel = cancel
@@ -99,10 +114,35 @@ func NewClient(ctx context.Context, cfg Config, src Source) (*Client, error) {
 	return c, nil
 }
 
+// WaitReady waits for the first topology and mirror snapshots from the source.
+func (c *Client) WaitReady(ctx context.Context) error {
+	select {
+	case <-c.readyCh:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *Client) markSnapshotReady(instances bool) {
+	c.readyMu.Lock()
+	if instances {
+		c.instancesSeen = true
+	} else {
+		c.mirrorSeen = true
+	}
+	ready := c.instancesSeen && c.mirrorSeen
+	c.readyMu.Unlock()
+	if ready {
+		c.readyOnce.Do(func() { close(c.readyCh) })
+	}
+}
+
 // Close stops watches and releases the source.
 func (c *Client) Close() error {
 	c.cancel()
 	c.wg.Wait()
+	c.shadowWG.Wait()
 	return c.src.Close()
 }
 
@@ -119,6 +159,7 @@ func (c *Client) consumeInstances(ctx context.Context, ch <-chan map[string]warm
 			c.mu.Lock()
 			c.instances = m
 			c.mu.Unlock()
+			c.markSnapshotReady(true)
 		}
 	}
 }
@@ -136,6 +177,7 @@ func (c *Client) consumeMirror(ctx context.Context, ch <-chan warmkit.MirrorConf
 			c.mu.Lock()
 			c.mirror = cfg
 			c.mu.Unlock()
+			c.markSnapshotReady(false)
 		}
 	}
 }
@@ -190,8 +232,18 @@ func (c *Client) DoDetail(ctx context.Context, path string) (int, time.Duration,
 
 	if mirror.Enabled && mirror.Ratio > 0 {
 		if target, ok := instances[mirror.TargetInstanceID]; ok && c.draw(mirror.Ratio) {
-			c.metrics.shadowSent.Inc()
-			go c.shadow(context.Background(), "http://"+c.resolve(target.Addr)+path)
+			select {
+			case c.shadowSlots <- struct{}{}:
+				c.metrics.shadowSent.Inc()
+				c.shadowWG.Add(1)
+				go func() {
+					defer c.shadowWG.Done()
+					defer func() { <-c.shadowSlots }()
+					c.shadow(context.Background(), "http://"+c.resolve(target.Addr)+path)
+				}()
+			default:
+				c.metrics.shadowDropped.Inc()
+			}
 		}
 	}
 	return status, latency, serverNs, err

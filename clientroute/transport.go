@@ -7,14 +7,22 @@ import (
 	"time"
 )
 
+// Result describes one completed primary request.
+type Result struct {
+	StartedAt time.Time
+	Latency   time.Duration
+	ServerNs  int64
+	Status    int
+	Err       error
+}
+
 // Transport adapts Client to http.RoundTripper, so standard tooling (vegeta
 // and any http.Client-based load driver) can drive route C through the
 // client-side mirroring library.
 type Transport struct {
 	Client *Client
-	// OnResult optionally receives latency, server-side workload duration and
-	// outcome for every primary request.
-	OnResult func(latency time.Duration, serverNs int64, ok bool)
+	// OnResult optionally receives the outcome of every primary request.
+	OnResult func(Result)
 }
 
 func (t Transport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -22,7 +30,7 @@ func (t Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	status, _, serverNs, err := t.Client.DoDetail(req.Context(), req.URL.RequestURI())
 	lat := time.Since(start)
 	if t.OnResult != nil {
-		t.OnResult(lat, serverNs, err == nil && status == http.StatusOK)
+		t.OnResult(Result{StartedAt: start, Latency: lat, ServerNs: serverNs, Status: status, Err: err})
 	}
 	if err != nil {
 		return nil, err

@@ -130,31 +130,33 @@ func medianFloat(v []float64) float64 {
 	sort.Float64s(s)
 	return s[len(s)/2]
 }
+
 // RouteResult is the outcome of one route scenario run (route-p or route-c).
 type RouteResult struct {
-	Scenario           string         `json:"scenario"`
-	Route              string         `json:"route"`
-	Clients            int            `json:"clients"`
-	SessionID          string         `json:"sessionId"`
-	TReadyMs           int64          `json:"tReadyMs"`
-	LoadgenDurationMs  int64          `json:"loadgenDurationMs"`
-	RequestsOK         int64          `json:"requestsOk"`
-	RequestsFailed     int64          `json:"requestsFailed"`
-	ErrorShare         float64        `json:"errorShare"`
-	P50Ns              int64          `json:"p50Ns"`
-	P95Ns              int64          `json:"p95Ns"`
-	P99Ns              int64          `json:"p99Ns"`
-	ShadowCountAtProbe int64          `json:"shadowCountAtProbe"`
-	ShadowExpected     float64        `json:"shadowExpected"`
-	ShadowFidelity     float64        `json:"shadowFidelity"`
-	ServerP50Ns        int64          `json:"serverP50Ns"`
-	ServerP95Ns        int64          `json:"serverP95Ns"`
-	ServerP99Ns        int64          `json:"serverP99Ns"`
-	TFirstNs           int64          `json:"tFirstNs"`
-	Series             []probe.Sample `json:"series,omitempty"`
-	Timeline           [][3]int64     `json:"timeline,omitempty"`
-	ResourceStats      []ContainerStat `json:"resourceStats,omitempty"`
-	BenchCPU           []BenchCPUStat  `json:"benchCpu,omitempty"`
+	Scenario           string                  `json:"scenario"`
+	Route              string                  `json:"route"`
+	Clients            int                     `json:"clients"`
+	SessionID          string                  `json:"sessionId"`
+	TReadyMs           int64                   `json:"tReadyMs"`
+	LoadgenDurationMs  int64                   `json:"loadgenDurationMs"`
+	RequestsOK         int64                   `json:"requestsOk"`
+	RequestsFailed     int64                   `json:"requestsFailed"`
+	ErrorShare         float64                 `json:"errorShare"`
+	P50Ns              int64                   `json:"p50Ns"`
+	P95Ns              int64                   `json:"p95Ns"`
+	P99Ns              int64                   `json:"p99Ns"`
+	ShadowCountAtProbe int64                   `json:"shadowCountAtProbe"`
+	ShadowExpected     float64                 `json:"shadowExpected"`
+	ShadowFidelity     float64                 `json:"shadowFidelity"`
+	ServerP50Ns        int64                   `json:"serverP50Ns"`
+	ServerP95Ns        int64                   `json:"serverP95Ns"`
+	ServerP99Ns        int64                   `json:"serverP99Ns"`
+	TFirstNs           int64                   `json:"tFirstNs"`
+	Series             []probe.Sample          `json:"series,omitempty"`
+	Timeline           []routes.TimelineBucket `json:"timeline,omitempty"`
+	ErrorBreakdown     map[string]int64        `json:"errorBreakdown,omitempty"`
+	ResourceStats      []ContainerStat         `json:"resourceStats,omitempty"`
+	BenchCPU           []BenchCPUStat          `json:"benchCpu,omitempty"`
 }
 
 // FailureResult is the outcome of one failure scenario (fail-*).
@@ -260,6 +262,7 @@ func RunRouteScenario(ctx context.Context, m profile.Manifest, route string) (Ro
 	res.P50Ns, res.P95Ns, res.P99Ns = rec.Percentiles()
 	res.ServerP50Ns, res.ServerP95Ns, res.ServerP99Ns = rec.ServerPercentiles()
 	res.Timeline = rec.Timeline(sessionStart)
+	res.ErrorBreakdown = rec.ErrorBreakdown()
 
 	snap, err := FetchState(m.WarmupURL)
 	if err != nil {
@@ -287,9 +290,9 @@ func buildAttacks(ctx context.Context, m profile.Manifest, route string, rec *ro
 	path := fmt.Sprintf("/work?seed=%d&samples=%d", m.Seed, m.Samples)
 	switch route {
 	case "p":
-		return routes.ProxyAttacks(m.ProxyURL, path, m.Clients, m.RPS, rec), nil, nil
+		return routes.ProxyAttacks(m.ProxyURL, path, m.Clients, m.RPS, m.RequestTimeout(), rec), nil, nil
 	case "c":
-		attacks, closers, err := routes.ClientAttacks(ctx, m.ZKEndpoints, m.ServiceName, path, m.Clients, m.RPS, resolveFromManifest(m), rec)
+		attacks, closers, err := routes.ClientAttacks(ctx, m.ZKEndpoints, m.ServiceName, path, m.Clients, m.RPS, m.RequestTimeout(), m.ShadowMaxInFlight, resolveFromManifest(m), rec)
 		if err != nil {
 			return nil, nil, err
 		}

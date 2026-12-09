@@ -186,6 +186,72 @@ func TestFailoverToSecondInstance(t *testing.T) {
 	}
 }
 
+func TestWaitReadyRequiresInitialSnapshots(t *testing.T) {
+	src := newFakeSource()
+	c := newTestClient(t, src, Config{})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := c.WaitReady(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WaitReady before snapshots: %v", err)
+	}
+
+	src.instCh <- map[string]warmkit.InstanceRecord{}
+	src.mirrorCh <- warmkit.MirrorConfig{}
+	if err := c.WaitReady(context.Background()); err != nil {
+		t.Fatalf("WaitReady after snapshots: %v", err)
+	}
+}
+
+func TestShadowConcurrencyLimitDropsExcessCopies(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	warmup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		<-release
+	}))
+	defer warmup.Close()
+	active := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer active.Close()
+
+	src := newFakeSource()
+	c := newTestClient(t, src, Config{ClientID: "limited", ShadowMaxInFlight: 1})
+	src.instCh <- map[string]warmkit.InstanceRecord{
+		"active-1": {Addr: addrOf(active), State: warmkit.StateActive, Role: "active"},
+		"warmup-1": {Addr: addrOf(warmup), State: warmkit.StateWarming, Role: "warmup"},
+	}
+	src.mirrorCh <- warmkit.MirrorConfig{Enabled: true, Ratio: 1, ActiveInstanceID: "active-1", TargetInstanceID: "warmup-1"}
+	if err := c.WaitReady(context.Background()); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+
+	if _, _, err := c.Do(context.Background(), "/work"); err != nil {
+		t.Fatalf("first Do: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first shadow request did not start")
+	}
+	if _, _, err := c.Do(context.Background(), "/work"); err != nil {
+		t.Fatalf("second Do: %v", err)
+	}
+	close(release)
+	c.shadowWG.Wait()
+
+	rec := httptest.NewRecorder()
+	c.MetricsHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := rec.Body.String()
+	for _, want := range []string{
+		`clientroute_shadow_sent_total{client="limited"} 1`,
+		`clientroute_shadow_dropped_total{client="limited"} 1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("metrics output missing %q:\n%s", want, body)
+		}
+	}
+}
+
 func TestMetricsHandler(t *testing.T) {
 	active := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	defer active.Close()
