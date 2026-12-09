@@ -55,6 +55,9 @@ func TestRecorderTimelineSeparatesStartsAndCompletions(t *testing.T) {
 	if breakdown["http_5xx"] != 1 || breakdown["timeout"] != 1 {
 		t.Fatalf("error breakdown = %v", breakdown)
 	}
+	if examples := rec.ErrorExamples(); examples["timeout"] != context.DeadlineExceeded.Error() {
+		t.Fatalf("error examples = %v", examples)
+	}
 
 	phase := rec.Phase("test", start, start.Add(time.Second), start)
 	if phase.RequestsStarted != 1 || phase.RequestsOK != 1 || phase.ErrorShare != 0 {

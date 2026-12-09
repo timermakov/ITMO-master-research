@@ -278,7 +278,11 @@ func (c *Client) get(ctx context.Context, url string, shadow bool) (int, int64, 
 }
 
 func (c *Client) shadow(ctx context.Context, url string) {
-	if _, _, err := c.get(ctx, url, true); err != nil {
+	status, _, err := c.get(ctx, url, true)
+	if err == nil && status != http.StatusOK {
+		err = fmt.Errorf("shadow status %d", status)
+	}
+	if err != nil {
 		c.metrics.shadowErrors.Inc()
 	}
 }

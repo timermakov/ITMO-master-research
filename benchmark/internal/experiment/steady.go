@@ -101,6 +101,7 @@ func RunSteadyScenario(ctx context.Context, m profile.Manifest, route string, ra
 	stopStats()
 	statWG.Wait()
 	res.LoadgenDurationMs = time.Since(loadStart).Milliseconds()
+	collectShadowMetrics(attacks, &res)
 
 	measurement := rec.Phase("steady", measureStart, windowEnd, loadStart)
 	res.RequestsStarted = measurement.RequestsStarted
@@ -110,6 +111,7 @@ func RunSteadyScenario(ctx context.Context, m profile.Manifest, route string, ra
 	res.P50Ns, res.P95Ns, res.P99Ns = measurement.P50Ns, measurement.P95Ns, measurement.P99Ns
 	res.ServerP50Ns, res.ServerP95Ns, res.ServerP99Ns = measurement.ServerP50Ns, measurement.ServerP95Ns, measurement.ServerP99Ns
 	res.ErrorBreakdown = measurement.ErrorBreakdown
+	res.ErrorExamples = rec.ErrorExamples()
 	res.DrainCompleted = rec.DrainCompleted(windowEnd)
 	res.Timeline = rec.Timeline(loadStart)
 	res.Phases = []routes.PhaseResult{

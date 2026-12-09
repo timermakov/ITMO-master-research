@@ -238,6 +238,10 @@ func TestShadowConcurrencyLimitDropsExcessCopies(t *testing.T) {
 	}
 	close(release)
 	c.shadowWG.Wait()
+	snapshot := c.ShadowMetrics()
+	if snapshot.Sent != 1 || snapshot.Dropped != 1 || snapshot.Errors != 0 {
+		t.Fatalf("shadow metrics = %+v", snapshot)
+	}
 
 	rec := httptest.NewRecorder()
 	c.MetricsHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
@@ -250,6 +254,29 @@ func TestShadowConcurrencyLimitDropsExcessCopies(t *testing.T) {
 			t.Fatalf("metrics output missing %q:\n%s", want, body)
 		}
 	}
+}
+
+func TestShadowErrorIncludesBadStatus(t *testing.T) {
+	warmup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer warmup.Close()
+	active := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer active.Close()
+
+	src := newFakeSource()
+	c := newTestClient(t, src, Config{})
+	src.instCh <- map[string]warmkit.InstanceRecord{
+		"active-1": {Addr: addrOf(active), State: warmkit.StateActive, Role: "active"},
+		"warmup-1": {Addr: addrOf(warmup), State: warmkit.StateWarming, Role: "warmup"},
+	}
+	src.mirrorCh <- warmkit.MirrorConfig{Enabled: true, Ratio: 1, ActiveInstanceID: "active-1", TargetInstanceID: "warmup-1"}
+	waitFor(t, "mirror sync", func() bool { return c.MirrorConfig().Ratio == 1 })
+
+	if _, _, err := c.Do(context.Background(), "/work"); err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	waitFor(t, "shadow error", func() bool { return c.ShadowMetrics().Errors == 1 })
 }
 
 func TestMetricsHandler(t *testing.T) {

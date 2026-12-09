@@ -16,9 +16,10 @@ import (
 
 // Attack is one vegeta-driven load client.
 type Attack struct {
-	atk  *vegeta.Attacker
-	tg   vegeta.Targeter
-	freq int
+	atk           *vegeta.Attacker
+	tg            vegeta.Targeter
+	freq          int
+	ShadowMetrics func() clientroute.ShadowMetrics
 }
 
 // Stop halts this client's attack (used by failure scenarios to kill one client).
@@ -153,7 +154,7 @@ func ClientAttacks(ctx context.Context, zkEndpoints []string, service, path stri
 			vegeta.Workers(uint64(min(10, maxWorkers))),
 			vegeta.MaxWorkers(uint64(maxWorkers)),
 		)
-		out = append(out, &Attack{atk: atk, tg: tg, freq: rates[i]})
+		out = append(out, &Attack{atk: atk, tg: tg, freq: rates[i], ShadowMetrics: c.ShadowMetrics})
 		closers = append(closers, func() { _ = c.Close() })
 	}
 	return out, closers, nil

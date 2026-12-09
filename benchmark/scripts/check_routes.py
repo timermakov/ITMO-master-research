@@ -44,7 +44,11 @@ def main():
             "p99Ms": round(result.get("p99Ns", 0) / 1e6, 3),
             "serverP99Ms": round(result.get("serverP99Ns", 0) / 1e6, 3),
             "shadowFidelity": round(result.get("shadowFidelity", 0), 3),
+            "shadowSent": result.get("shadowSent", 0),
+            "shadowErrors": result.get("shadowErrors", 0),
+            "shadowDropped": result.get("shadowDropped", 0),
             "errors": result.get("errorBreakdown") or {},
+            "errorExamples": result.get("errorExamples") or {},
             "issues": issues,
             "warnings": warnings,
         }

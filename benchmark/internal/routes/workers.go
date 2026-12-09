@@ -15,13 +15,14 @@ import (
 
 // Event is one finished request.
 type Event struct {
-	StartedAt   time.Time
-	CompletedAt time.Time
-	Latency     time.Duration
-	ServerNs    int64
-	Status      int
-	ErrorClass  string
-	OK          bool
+	StartedAt    time.Time
+	CompletedAt  time.Time
+	Latency      time.Duration
+	ServerNs     int64
+	Status       int
+	ErrorClass   string
+	ErrorMessage string
+	OK           bool
 }
 
 // TimelineBucket counts requests by their actual start and completion times.
@@ -93,15 +94,22 @@ func ErrorClass(status int, err error) string {
 
 func (r *Recorder) Add(startedAt time.Time, latency time.Duration, serverNs int64, status int, err error) {
 	class := ErrorClass(status, err)
+	message := ""
+	if err != nil {
+		message = err.Error()
+	} else if class != "ok" {
+		message = http.StatusText(status)
+	}
 	r.mu.Lock()
 	r.events = append(r.events, Event{
-		StartedAt:   startedAt,
-		CompletedAt: startedAt.Add(latency),
-		Latency:     latency,
-		ServerNs:    serverNs,
-		Status:      status,
-		ErrorClass:  class,
-		OK:          class == "ok",
+		StartedAt:    startedAt,
+		CompletedAt:  startedAt.Add(latency),
+		Latency:      latency,
+		ServerNs:     serverNs,
+		Status:       status,
+		ErrorClass:   class,
+		ErrorMessage: message,
+		OK:           class == "ok",
 	})
 	r.mu.Unlock()
 }
@@ -189,6 +197,19 @@ func (r *Recorder) ErrorBreakdown() map[string]int64 {
 	for _, e := range r.snapshot(time.Time{}, time.Time{}) {
 		if !e.OK {
 			out[e.ErrorClass]++
+		}
+	}
+	return out
+}
+
+// ErrorExamples returns one representative error message per error class.
+func (r *Recorder) ErrorExamples() map[string]string {
+	out := map[string]string{}
+	for _, e := range r.snapshot(time.Time{}, time.Time{}) {
+		if !e.OK {
+			if _, exists := out[e.ErrorClass]; !exists {
+				out[e.ErrorClass] = e.ErrorMessage
+			}
 		}
 	}
 	return out

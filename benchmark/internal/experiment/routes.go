@@ -113,6 +113,9 @@ func medianRouteResult(runs []RouteResult) RouteResult {
 	if out.ShadowExpected > 0 {
 		out.ShadowFidelity = float64(out.ShadowCountAtProbe) / out.ShadowExpected
 	}
+	out.ShadowSent = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.ShadowSent }))
+	out.ShadowErrors = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.ShadowErrors }))
+	out.ShadowDropped = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.ShadowDropped }))
 	return out
 }
 
@@ -176,6 +179,9 @@ type RouteResult struct {
 	ShadowCountAtProbe int64                   `json:"shadowCountAtProbe"`
 	ShadowExpected     float64                 `json:"shadowExpected"`
 	ShadowFidelity     float64                 `json:"shadowFidelity"`
+	ShadowSent         int64                   `json:"shadowSent"`
+	ShadowErrors       int64                   `json:"shadowErrors"`
+	ShadowDropped      int64                   `json:"shadowDropped"`
 	ServerP50Ns        int64                   `json:"serverP50Ns"`
 	ServerP95Ns        int64                   `json:"serverP95Ns"`
 	ServerP99Ns        int64                   `json:"serverP99Ns"`
@@ -185,6 +191,7 @@ type RouteResult struct {
 	Phases             []routes.PhaseResult    `json:"phases,omitempty"`
 	RatioTimeline      []RatioSample           `json:"ratioTimeline,omitempty"`
 	ErrorBreakdown     map[string]int64        `json:"errorBreakdown,omitempty"`
+	ErrorExamples      map[string]string       `json:"errorExamples,omitempty"`
 	ResourceStats      []ContainerStat         `json:"resourceStats,omitempty"`
 	BenchCPU           []BenchCPUStat          `json:"benchCpu,omitempty"`
 	BenchRuntime       []BenchRuntimeStat      `json:"benchRuntime,omitempty"`
@@ -291,6 +298,7 @@ func RunRouteScenario(ctx context.Context, m profile.Manifest, route string) (Ro
 	stopStats()
 	statWG.Wait()
 	res.LoadgenDurationMs = time.Since(sessionStart).Milliseconds()
+	collectShadowMetrics(attacks, &res)
 
 	if err := coord.CompleteSession(m.CoordURL, sid); err != nil {
 		return res, err
@@ -309,6 +317,7 @@ func RunRouteScenario(ctx context.Context, m profile.Manifest, route string) (Ro
 	res.P50Ns, res.P95Ns, res.P99Ns = measurement.P50Ns, measurement.P95Ns, measurement.P99Ns
 	res.ServerP50Ns, res.ServerP95Ns, res.ServerP99Ns = measurement.ServerP50Ns, measurement.ServerP95Ns, measurement.ServerP99Ns
 	res.ErrorBreakdown = measurement.ErrorBreakdown
+	res.ErrorExamples = rec.ErrorExamples()
 	res.DrainCompleted = rec.DrainCompleted(windowEnd)
 	res.Timeline = rec.Timeline(sessionStart)
 	if res.MeasurementSec > 0 {
@@ -358,6 +367,24 @@ func RunRouteScenario(ctx context.Context, m profile.Manifest, route string) (Ro
 		res.Scenario, res.TReadyMs, res.TFirstNs/1000, res.RequestsOK, res.RequestsFailed,
 		res.ShadowCountAtProbe, res.ShadowExpected, res.ShadowFidelity)
 	return res, nil
+}
+
+func collectShadowMetrics(attacks []*routes.Attack, res *RouteResult) {
+	for _, attack := range attacks {
+		if attack.ShadowMetrics == nil {
+			continue
+		}
+		snapshot := attack.ShadowMetrics()
+		res.ShadowSent += snapshot.Sent
+		res.ShadowErrors += snapshot.Errors
+		res.ShadowDropped += snapshot.Dropped
+	}
+	if res.ShadowErrors > 0 {
+		res.Warnings = append(res.Warnings, "shadow_request_errors")
+	}
+	if res.ShadowDropped > 0 {
+		res.Warnings = append(res.Warnings, "shadow_requests_dropped")
+	}
 }
 
 func buildAttacks(ctx context.Context, m profile.Manifest, route string, rec *routes.Recorder) ([]*routes.Attack, []func(), error) {

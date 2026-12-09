@@ -68,6 +68,22 @@ func (h *histogram) Observe(seconds float64) {
 	}
 }
 
+// ShadowMetrics is a point-in-time snapshot of shadow delivery outcomes.
+type ShadowMetrics struct {
+	Sent    int64 `json:"sent"`
+	Errors  int64 `json:"errors"`
+	Dropped int64 `json:"dropped"`
+}
+
+// ShadowMetrics returns shadow delivery counters for this client.
+func (c *Client) ShadowMetrics() ShadowMetrics {
+	return ShadowMetrics{
+		Sent:    atomic.LoadInt64(c.metrics.shadowSent.ptr),
+		Errors:  atomic.LoadInt64(c.metrics.shadowErrors.ptr),
+		Dropped: atomic.LoadInt64(c.metrics.shadowDropped.ptr),
+	}
+}
+
 type metrics struct {
 	clientID string
 
