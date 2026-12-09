@@ -17,16 +17,31 @@ export DWSS_BENCH_STABILIZE_SEC=10
 export DWSS_BENCH_FIXED_WINDOW_SEC=60
 base=${DWSS_V4_OUT:-../results/v4}
 
+preflight() {
+    for attempt in $(seq 1 12); do
+        if curl --max-time 2 -fsS "$DWSS_BENCH_ACTIVE_URL/state" >/dev/null \
+            && curl --max-time 2 -fsS "$DWSS_BENCH_WARMUP_URL/state" >/dev/null \
+            && curl --max-time 2 -fsS "$DWSS_BENCH_COORD_URL/healthz" >/dev/null; then
+            return 0
+        fi
+        sleep 5
+    done
+    echo "stand preflight failed" >&2
+    return 1
+}
+
 run_point() {
     local group=$1 rep=$2 rps=$3 clients=$4 scenario=$5 ratio=$6
     local name="r${rep}-rps${rps}-c${clients}-${scenario}-ratio${ratio}"
     local out="$base/$group/$name"
     mkdir -p "$out"
+    preflight
     echo "[v4] $group $name"
     DWSS_BENCH_RPS=$rps DWSS_BENCH_CLIENTS=$clients DWSS_BENCH_ROUTE_RATIO=$ratio \
         DWSS_BENCH_FIXED_WINDOW_SEC=60 DWSS_BENCH_STABILIZE_SEC=10 \
         go run ./cmd/bench run --scenarios "$scenario" --out "$out" 2>&1 | tee "$out/run.log"
     python scripts/check_routes.py "$out/routes.json" | tee "$out/check.json"
+    sleep "${DWSS_V4_COOLDOWN_SEC:-10}"
 }
 
 run_strict_point() {
@@ -55,10 +70,12 @@ run_warmup_point() {
     local name="r${rep}-rps50-c${clients}-${scenario}-${ramp}"
     local out="$base/warmup-$ramp/$name"
     mkdir -p "$out"
+    preflight
     echo "[v4] warmup $ramp $name"
     DWSS_BENCH_RPS=50 DWSS_BENCH_CLIENTS=$clients DWSS_BENCH_FIXED_WINDOW_SEC=0 \
         go run ./cmd/bench run --scenarios "$scenario" --out "$out" 2>&1 | tee "$out/run.log"
     python scripts/check_routes.py "$out/routes.json" --require-offered | tee "$out/check.json"
+    sleep "${DWSS_V4_COOLDOWN_SEC:-10}"
 }
 
 run_capacity_grid() {

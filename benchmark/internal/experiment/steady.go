@@ -154,6 +154,19 @@ func RunSteadyScenario(ctx context.Context, m profile.Manifest, route string, ra
 }
 
 func warmInstance(baseURL string, profile warmkit.WorkloadProfile) error {
+	var lastErr error
+	for attempt := 1; attempt <= 3; attempt++ {
+		if err := warmInstanceOnce(baseURL, profile); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+		time.Sleep(time.Duration(attempt) * 500 * time.Millisecond)
+	}
+	return fmt.Errorf("warmup after 3 attempts: %w", lastErr)
+}
+
+func warmInstanceOnce(baseURL string, profile warmkit.WorkloadProfile) error {
 	body, err := json.Marshal(profile)
 	if err != nil {
 		return err

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/itmo-vkr/dwss/benchmark/internal/profile"
@@ -72,5 +73,32 @@ func TestRunSteadyScenarioExcludesStabilization(t *testing.T) {
 	}
 	if res.RequestsStarted != res.Phases[1].RequestsStarted {
 		t.Fatalf("headline requests include stabilization: %+v", res)
+	}
+}
+
+func TestWarmInstanceRetries(t *testing.T) {
+	var attempts int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/warmup":
+			attempt := atomic.AddInt64(&attempts, 1)
+			if attempt < 3 {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		case "/state":
+			_, _ = w.Write([]byte(`{"workload":{"indexCold":false}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	if err := warmInstance(server.URL, warmkit.WorkloadProfile{}); err != nil {
+		t.Fatalf("warmInstance: %v", err)
+	}
+	if got := atomic.LoadInt64(&attempts); got != 3 {
+		t.Fatalf("attempts = %d, want 3", got)
 	}
 }
