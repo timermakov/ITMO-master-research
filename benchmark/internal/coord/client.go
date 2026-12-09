@@ -37,6 +37,23 @@ func MirrorConfig(coordURL string, cfg warmkit.MirrorConfig) error {
 	return nil
 }
 
+// CurrentMirror reads the mirror configuration currently stored by the coordinator.
+func CurrentMirror(coordURL string) (warmkit.MirrorConfig, error) {
+	var cfg warmkit.MirrorConfig
+	resp, err := httpClient.Get(coordURL + "/v1/mirror/config")
+	if err != nil {
+		return cfg, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return cfg, fmt.Errorf("mirror config status %d", resp.StatusCode)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&cfg); err != nil {
+		return cfg, err
+	}
+	return cfg, nil
+}
+
 // BaselineMirror disables mirror and routes all traffic to active.
 func BaselineMirror(coordURL, activeID string) error {
 	return MirrorConfig(coordURL, warmkit.MirrorConfig{

@@ -145,6 +145,7 @@ func main() {
 	mux.HandleFunc("GET /v1/warmup/sessions/{id}", c.getSession)
 	mux.HandleFunc("POST /v1/warmup/sessions/{id}/complete", c.completeSession)
 	mux.HandleFunc("DELETE /v1/warmup/sessions/{id}", c.deleteSession)
+	mux.HandleFunc("GET /v1/mirror/config", c.getMirrorConfig)
 	mux.HandleFunc("PUT /v1/mirror/config", c.setMirrorConfig)
 
 	srv := &http.Server{Addr: addr, Handler: mux}
@@ -342,6 +343,16 @@ func (c *coordinator) deleteSession(w http.ResponseWriter, r *http.Request) {
 	delete(c.sessions, id)
 	c.mu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (c *coordinator) getMirrorConfig(w http.ResponseWriter, _ *http.Request) {
+	cfg, err := warmkit.ReadMirrorConfig(c.conn, c.service)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(cfg)
 }
 
 func (c *coordinator) setMirrorConfig(w http.ResponseWriter, r *http.Request) {

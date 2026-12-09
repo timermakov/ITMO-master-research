@@ -35,6 +35,24 @@ type TimelineBucket struct {
 	P99Ns     int64 `json:"p99Ns"`
 }
 
+// PhaseResult summarizes requests started during one measurement phase.
+type PhaseResult struct {
+	Name            string           `json:"name"`
+	StartSec        float64          `json:"startSec"`
+	EndSec          float64          `json:"endSec"`
+	RequestsStarted int64            `json:"requestsStarted"`
+	RequestsOK      int64            `json:"requestsOk"`
+	RequestsFailed  int64            `json:"requestsFailed"`
+	ErrorShare      float64          `json:"errorShare"`
+	P50Ns           int64            `json:"p50Ns"`
+	P95Ns           int64            `json:"p95Ns"`
+	P99Ns           int64            `json:"p99Ns"`
+	ServerP50Ns     int64            `json:"serverP50Ns"`
+	ServerP95Ns     int64            `json:"serverP95Ns"`
+	ServerP99Ns     int64            `json:"serverP99Ns"`
+	ErrorBreakdown  map[string]int64 `json:"errorBreakdown,omitempty"`
+}
+
 // Recorder collects per-request outcomes across workers.
 type Recorder struct {
 	mu     sync.Mutex
@@ -174,6 +192,46 @@ func (r *Recorder) ErrorBreakdown() map[string]int64 {
 		}
 	}
 	return out
+}
+
+// Phase summarizes requests started in [from, to).
+func (r *Recorder) Phase(name string, from, to, origin time.Time) PhaseResult {
+	events := r.snapshot(from, to)
+	res := PhaseResult{
+		Name: name, StartSec: from.Sub(origin).Seconds(), EndSec: to.Sub(origin).Seconds(),
+		RequestsStarted: int64(len(events)), ErrorBreakdown: map[string]int64{},
+	}
+	lat := make([]int64, 0, len(events))
+	server := make([]int64, 0, len(events))
+	for _, e := range events {
+		lat = append(lat, int64(e.Latency))
+		if e.ServerNs > 0 {
+			server = append(server, e.ServerNs)
+		}
+		if e.OK {
+			res.RequestsOK++
+		} else {
+			res.RequestsFailed++
+			res.ErrorBreakdown[e.ErrorClass]++
+		}
+	}
+	if res.RequestsStarted > 0 {
+		res.ErrorShare = float64(res.RequestsFailed) / float64(res.RequestsStarted)
+	}
+	res.P50Ns, res.P95Ns, res.P99Ns = percentilesOf(lat)
+	res.ServerP50Ns, res.ServerP95Ns, res.ServerP99Ns = percentilesOf(server)
+	return res
+}
+
+// DrainCompleted counts window requests that completed after the window ended.
+func (r *Recorder) DrainCompleted(windowEnd time.Time) int64 {
+	var count int64
+	for _, e := range r.snapshot(time.Time{}, windowEnd) {
+		if e.CompletedAt.After(windowEnd) {
+			count++
+		}
+	}
+	return count
 }
 
 // Timeline returns per-second offered and completed request counts.

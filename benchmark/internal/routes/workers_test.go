@@ -55,6 +55,14 @@ func TestRecorderTimelineSeparatesStartsAndCompletions(t *testing.T) {
 	if breakdown["http_5xx"] != 1 || breakdown["timeout"] != 1 {
 		t.Fatalf("error breakdown = %v", breakdown)
 	}
+
+	phase := rec.Phase("test", start, start.Add(time.Second), start)
+	if phase.RequestsStarted != 1 || phase.RequestsOK != 1 || phase.ErrorShare != 0 {
+		t.Fatalf("phase = %+v", phase)
+	}
+	if drained := rec.DrainCompleted(start.Add(1600 * time.Millisecond)); drained != 1 {
+		t.Fatalf("drain completed = %d, want 1", drained)
+	}
 }
 
 func TestErrorClass(t *testing.T) {
