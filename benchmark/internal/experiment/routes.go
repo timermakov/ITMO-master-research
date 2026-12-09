@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -157,6 +158,7 @@ type RouteResult struct {
 	ErrorBreakdown     map[string]int64        `json:"errorBreakdown,omitempty"`
 	ResourceStats      []ContainerStat         `json:"resourceStats,omitempty"`
 	BenchCPU           []BenchCPUStat          `json:"benchCpu,omitempty"`
+	BenchRuntime       []BenchRuntimeStat      `json:"benchRuntime,omitempty"`
 }
 
 // FailureResult is the outcome of one failure scenario (fail-*).
@@ -213,7 +215,7 @@ func RunRouteScenario(ctx context.Context, m profile.Manifest, route string) (Ro
 	statCtx, stopStats := context.WithCancel(ctx)
 	defer stopStats()
 	go sampleContainers(statCtx, sessionStart, &res.ResourceStats, &statMu)
-	go sampleSelfCPU(statCtx, &res.BenchCPU, &statMu)
+	go sampleSelfCPU(statCtx, &res.BenchCPU, &res.BenchRuntime, &statMu)
 	log.Printf("[%s] session %s started; clients=%d rps=%d", res.Scenario, sid, m.Clients, m.RPS)
 
 	loadCtx, cancel := context.WithTimeout(ctx, time.Duration(m.TotalLoadSec()+90)*time.Second)
@@ -290,9 +292,9 @@ func buildAttacks(ctx context.Context, m profile.Manifest, route string, rec *ro
 	path := fmt.Sprintf("/work?seed=%d&samples=%d", m.Seed, m.Samples)
 	switch route {
 	case "p":
-		return routes.ProxyAttacks(m.ProxyURL, path, m.Clients, m.RPS, m.RequestTimeout(), rec), nil, nil
+		return routes.ProxyAttacks(m.ProxyURL, path, m.Clients, m.RPS, m.RequestTimeout(), m.MaxWorkersPerClient, rec), nil, nil
 	case "c":
-		attacks, closers, err := routes.ClientAttacks(ctx, m.ZKEndpoints, m.ServiceName, path, m.Clients, m.RPS, m.RequestTimeout(), m.ShadowMaxInFlight, resolveFromManifest(m), rec)
+		attacks, closers, err := routes.ClientAttacks(ctx, m.ZKEndpoints, m.ServiceName, path, m.Clients, m.RPS, m.RequestTimeout(), m.MaxWorkersPerClient, m.ShadowMaxInFlight, resolveFromManifest(m), rec)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -614,18 +616,29 @@ func sampleContainers(ctx context.Context, start time.Time, out *[]ContainerStat
 	}
 }
 
-// BenchCPUStat is one sample of the bench process CPU usage (cores per second).
+// BenchCPUStat is one sample of bench CPU usage normalized by real elapsed time.
 type BenchCPUStat struct {
-	Sec   float64 `json:"sec"`
-	Cores float64 `json:"cores"`
+	Sec             float64 `json:"sec"`
+	ElapsedSec      float64 `json:"elapsedSec"`
+	CPUSecondsDelta float64 `json:"cpuSecondsDelta"`
+	Cores           float64 `json:"cores"`
 }
 
-// sampleSelfCPU records the bench process CPU consumption every second until
-// ctx ends, as cores used per second (CPU seconds delta per second).
-func sampleSelfCPU(ctx context.Context, out *[]BenchCPUStat, mu *sync.Mutex) {
+// BenchRuntimeStat records Go runtime pressure alongside process CPU usage.
+type BenchRuntimeStat struct {
+	Sec            float64 `json:"sec"`
+	Goroutines     int     `json:"goroutines"`
+	HeapAllocMiB   float64 `json:"heapAllocMiB"`
+	NumGC          uint32  `json:"numGc"`
+	GCPauseTotalMs float64 `json:"gcPauseTotalMs"`
+}
+
+// sampleSelfCPU records process CPU and Go runtime metrics until ctx ends.
+func sampleSelfCPU(ctx context.Context, out *[]BenchCPUStat, runtimeOut *[]BenchRuntimeStat, mu *sync.Mutex) {
 	pid := os.Getpid()
 	start := time.Now()
 	var lastCPU float64
+	var lastSample time.Time
 	initialized := false
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
@@ -645,15 +658,32 @@ func sampleSelfCPU(ctx context.Context, out *[]BenchCPUStat, mu *sync.Mutex) {
 		if err != nil {
 			continue
 		}
+		now := time.Now()
 		if !initialized {
 			initialized = true
 			lastCPU = total
+			lastSample = now
 			continue
 		}
-		cores := total - lastCPU
+		elapsed := now.Sub(lastSample).Seconds()
+		if elapsed <= 0 {
+			continue
+		}
+		cpuDelta := total - lastCPU
 		lastCPU = total
+		lastSample = now
+		var mem runtime.MemStats
+		runtime.ReadMemStats(&mem)
 		mu.Lock()
-		*out = append(*out, BenchCPUStat{Sec: time.Since(start).Seconds(), Cores: cores})
+		*out = append(*out, BenchCPUStat{
+			Sec: now.Sub(start).Seconds(), ElapsedSec: elapsed,
+			CPUSecondsDelta: cpuDelta, Cores: cpuDelta / elapsed,
+		})
+		*runtimeOut = append(*runtimeOut, BenchRuntimeStat{
+			Sec: now.Sub(start).Seconds(), Goroutines: runtime.NumGoroutine(),
+			HeapAllocMiB: float64(mem.HeapAlloc) / (1024 * 1024), NumGC: mem.NumGC,
+			GCPauseTotalMs: float64(mem.PauseTotalNs) / 1e6,
+		})
 		mu.Unlock()
 	}
 }

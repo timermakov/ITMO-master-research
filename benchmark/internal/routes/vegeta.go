@@ -79,22 +79,26 @@ func distributeRate(n, rps int) []int {
 }
 
 // ProxyAttacks builds n vegeta attackers hitting the proxy (route P).
-func ProxyAttacks(proxyURL, path string, n, rps int, timeout time.Duration, rec *Recorder) []*Attack {
+func ProxyAttacks(proxyURL, path string, n, rps int, timeout time.Duration, maxWorkers int, rec *Recorder) []*Attack {
 	out := make([]*Attack, 0, n)
 	rates := distributeRate(n, rps)
 	tg := vegeta.NewStaticTargeter(vegeta.Target{Method: http.MethodGet, URL: proxyURL + path})
 	for i := 0; i < n; i++ {
-		atk := vegeta.NewAttacker(vegeta.Client(&http.Client{
-			Timeout:   timeout,
-			Transport: &captureTransport{base: http.DefaultTransport, rec: rec},
-		}))
+		atk := vegeta.NewAttacker(
+			vegeta.Client(&http.Client{
+				Timeout:   timeout,
+				Transport: &captureTransport{base: http.DefaultTransport, rec: rec},
+			}),
+			vegeta.Workers(uint64(min(10, maxWorkers))),
+			vegeta.MaxWorkers(uint64(maxWorkers)),
+		)
 		out = append(out, &Attack{atk: atk, tg: tg, freq: rates[i]})
 	}
 	return out
 }
 
 // ClientAttacks builds n vegeta attackers routed through clientroute (route C).
-func ClientAttacks(ctx context.Context, zkEndpoints []string, service, path string, n, rps int, timeout time.Duration, shadowMaxInFlight int, resolveAddr func(string) string, rec *Recorder) ([]*Attack, []func(), error) {
+func ClientAttacks(ctx context.Context, zkEndpoints []string, service, path string, n, rps int, timeout time.Duration, maxWorkers, shadowMaxInFlight int, resolveAddr func(string) string, rec *Recorder) ([]*Attack, []func(), error) {
 	if n < 1 {
 		return nil, nil, fmt.Errorf("clients must be >= 1")
 	}
@@ -135,7 +139,11 @@ func ClientAttacks(ctx context.Context, zkEndpoints []string, service, path stri
 				rec.Add(res.StartedAt, res.Latency, res.ServerNs, res.Status, res.Err)
 			},
 		}
-		atk := vegeta.NewAttacker(vegeta.Client(&http.Client{Transport: tr}))
+		atk := vegeta.NewAttacker(
+			vegeta.Client(&http.Client{Transport: tr}),
+			vegeta.Workers(uint64(min(10, maxWorkers))),
+			vegeta.MaxWorkers(uint64(maxWorkers)),
+		)
 		out = append(out, &Attack{atk: atk, tg: tg, freq: rates[i]})
 		closers = append(closers, func() { _ = c.Close() })
 	}
