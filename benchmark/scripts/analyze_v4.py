@@ -51,6 +51,7 @@ def load_runs(base):
                 "serverP50Ns": result.get("serverP50Ns", 0),
                 "serverP99Ns": result.get("serverP99Ns", 0),
                 "tReadyMs": result.get("tReadyMs", 0),
+                "tFirstNs": result.get("tFirstNs", 0),
                 "shadowFidelity": result.get("shadowFidelity", 0),
                 "drainCompleted": result.get("drainCompleted", 0),
                 "errorBreakdown": result.get("errorBreakdown") or {},
@@ -99,7 +100,7 @@ def aggregate(runs):
             "runs": len(values), "validRuns": len(clean),
             "excludedRuns": len(values) - len(clean),
         }
-        for field in ["offeredRps", "errorShare", "p50Ns", "p95Ns", "p99Ns", "serverP50Ns", "serverP99Ns", "tReadyMs", "shadowFidelity", "shadowSent", "shadowErrors", "shadowDropped", "benchCoresMedian", "goroutinesMax", "gcPauseDeltaMs"]:
+        for field in ["offeredRps", "errorShare", "p50Ns", "p95Ns", "p99Ns", "serverP50Ns", "serverP99Ns", "tReadyMs", "tFirstNs", "shadowFidelity", "shadowSent", "shadowErrors", "shadowDropped", "benchCoresMedian", "goroutinesMax", "gcPauseDeltaMs"]:
             series = [run.get(field) for run in clean if run.get(field) is not None]
             item[field + "Median"] = median(series)
             item[field + "Min"] = min(series) if series else None
@@ -160,7 +161,7 @@ def write_csv(path, runs):
         "path", "group", "rep", "startedAt", "gitCommit", "gitDirty", "gomaxprocs",
         "scenario", "route", "rps", "clients", "ratio", "valid", "environmentIssue",
         "requestsStarted", "offeredRps", "errorShare", "p50Ns", "p95Ns", "p99Ns",
-        "serverP50Ns", "serverP99Ns", "tReadyMs", "shadowFidelity", "drainCompleted",
+        "serverP50Ns", "serverP99Ns", "tReadyMs", "tFirstNs", "shadowFidelity", "drainCompleted",
         "shadowSent", "shadowErrors", "shadowDropped", "benchCoresMedian", "goroutinesMax", "gcPauseDeltaMs",
     ]
     with open(path, "w", encoding="utf-8", newline="") as target:
