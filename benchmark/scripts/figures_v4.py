@@ -115,6 +115,40 @@ def plot_timeline(path, out_path):
     plt.close(fig)
 
 
+def plot_resource_timeline(path, out_path):
+    with open(path, encoding="utf-8") as source:
+        result = json.load(source)["routes"][0]
+    resources = result.get("resourceStats") or []
+    runtime = result.get("benchRuntime") or []
+    if not resources and not runtime:
+        return
+    fig, axes = plt.subplots(3, 1, figsize=(8.2, 8.0), sharex=True)
+    for name in sorted(set(row["name"] for row in resources)):
+        rows = [row for row in resources if row["name"] == name]
+        label = name.replace("deploy-", "").replace("-1", "")
+        axes[0].plot([row["sec"] for row in rows], [row["cpuPercent"] for row in rows], label=label)
+    cpu = result.get("benchCpu") or []
+    if cpu:
+        axes[0].plot([row["sec"] for row in cpu], [100 * row["cores"] for row in cpu], label="bench", linestyle="--", color="#e45756")
+    axes[0].set_ylabel("CPU, %")
+    axes[0].legend(ncol=2)
+    if runtime:
+        sec = [row["sec"] for row in runtime]
+        axes[1].plot(sec, [row["goroutines"] for row in runtime], color="#4c78a8")
+        pauses = [0]
+        pauses.extend(max(0, runtime[i]["gcPauseTotalMs"] - runtime[i - 1]["gcPauseTotalMs"]) for i in range(1, len(runtime)))
+        axes[2].plot(sec, pauses, color="#f58518")
+    axes[1].set_ylabel("Goroutines")
+    axes[2].set_ylabel("Пауза GC за интервал, мс")
+    axes[2].set_xlabel("Секунда прогона")
+    for ax in axes:
+        ax.grid(alpha=0.25)
+    fig.suptitle(f"{result['scenario']}: ресурсы во времени")
+    fig.tight_layout()
+    fig.savefig(out_path)
+    plt.close(fig)
+
+
 def sha256(path):
     digest = hashlib.sha256()
     with open(path, "rb") as source:
@@ -153,6 +187,10 @@ def main():
         path = os.path.join(out_dir, "degradation_timeline.png")
         plot_timeline(os.path.abspath(args.timeline), path)
         outputs.append(path)
+        resource_path = os.path.join(out_dir, "resource_timeline.png")
+        plot_resource_timeline(os.path.abspath(args.timeline), resource_path)
+        if os.path.exists(resource_path):
+            outputs.append(resource_path)
     manifest = {
         "figures": [{"path": os.path.basename(path), "sha256": sha256(path)} for path in outputs if os.path.exists(path)],
         "sources": [{"path": run["path"], "startedAt": run["startedAt"]} for run in runs],
