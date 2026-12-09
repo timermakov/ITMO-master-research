@@ -154,6 +154,7 @@ type RouteResult struct {
 	Series             []probe.Sample `json:"series,omitempty"`
 	Timeline           [][3]int64     `json:"timeline,omitempty"`
 	ResourceStats      []ContainerStat `json:"resourceStats,omitempty"`
+	BenchCPU           []BenchCPUStat  `json:"benchCpu,omitempty"`
 }
 
 // FailureResult is the outcome of one failure scenario (fail-*).
@@ -210,6 +211,7 @@ func RunRouteScenario(ctx context.Context, m profile.Manifest, route string) (Ro
 	statCtx, stopStats := context.WithCancel(ctx)
 	defer stopStats()
 	go sampleContainers(statCtx, sessionStart, &res.ResourceStats, &statMu)
+	go sampleSelfCPU(statCtx, &res.BenchCPU, &statMu)
 	log.Printf("[%s] session %s started; clients=%d rps=%d", res.Scenario, sid, m.Clients, m.RPS)
 
 	loadCtx, cancel := context.WithTimeout(ctx, time.Duration(m.TotalLoadSec()+90)*time.Second)
@@ -606,5 +608,49 @@ func sampleContainers(ctx context.Context, start time.Time, out *[]ContainerStat
 			})
 			mu.Unlock()
 		}
+	}
+}
+
+// BenchCPUStat is one sample of the bench process CPU usage (cores per second).
+type BenchCPUStat struct {
+	Sec   float64 `json:"sec"`
+	Cores float64 `json:"cores"`
+}
+
+// sampleSelfCPU records the bench process CPU consumption every second until
+// ctx ends, as cores used per second (CPU seconds delta per second).
+func sampleSelfCPU(ctx context.Context, out *[]BenchCPUStat, mu *sync.Mutex) {
+	pid := os.Getpid()
+	start := time.Now()
+	var lastCPU float64
+	initialized := false
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		cmd := exec.Command("powershell", "-NoProfile", "-Command",
+			fmt.Sprintf("(Get-Process -Id %d).CPU", pid))
+		raw, err := cmd.Output()
+		if err != nil {
+			continue
+		}
+		total, err := strconv.ParseFloat(strings.TrimSpace(string(raw)), 64)
+		if err != nil {
+			continue
+		}
+		if !initialized {
+			initialized = true
+			lastCPU = total
+			continue
+		}
+		cores := total - lastCPU
+		lastCPU = total
+		mu.Lock()
+		*out = append(*out, BenchCPUStat{Sec: time.Since(start).Seconds(), Cores: cores})
+		mu.Unlock()
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/itmo-vkr/dwss/internal/envcfg"
 	"github.com/itmo-vkr/dwss/benchmark/internal/experiment"
 	"github.com/itmo-vkr/dwss/benchmark/internal/profile"
 	"github.com/itmo-vkr/dwss/benchmark/internal/progress"
@@ -16,7 +17,11 @@ import (
 )
 
 func main() {
-	runtime.GOMAXPROCS(1)
+	gomax := 1
+	if v, err := envcfg.OptionalInt("DWSS_BENCH_GOMAXPROCS", 1); err == nil && v > 0 {
+		gomax = v
+	}
+	runtime.GOMAXPROCS(gomax)
 	if len(os.Args) < 2 {
 		log.Fatal("usage: bench run [--scenarios LIST] [--interleave] | bench run <scenario> | bench report --in <dir>")
 	}
