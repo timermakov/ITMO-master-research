@@ -81,6 +81,8 @@ type Manifest struct {
 	RampFixed           float64                 `json:"coordRampFixed,omitempty"`
 	RampLinearTarget    float64                 `json:"coordRampLinearTarget,omitempty"`
 	FixedWindowSec      int                     `json:"fixedWindowSec,omitempty"`
+	StabilizeSec        int                     `json:"stabilizeSec"`
+	RouteRatio          float64                 `json:"routeRatio"`
 	EnvProfileName      string                  `json:"envProfileName,omitempty"`
 	TargetInst          string                  `json:"targetInstanceId"`
 	ActiveInst          string                  `json:"activeInstanceId"`
@@ -254,6 +256,18 @@ func LoadFromEnv() (Manifest, error) {
 	}
 	if m.FixedWindowSec < 0 {
 		return m, fmt.Errorf("DWSS_BENCH_FIXED_WINDOW_SEC must be >= 0")
+	}
+	if m.StabilizeSec, err = envcfg.OptionalInt("DWSS_BENCH_STABILIZE_SEC", 10); err != nil {
+		return m, err
+	}
+	if m.StabilizeSec < 0 {
+		return m, fmt.Errorf("DWSS_BENCH_STABILIZE_SEC must be >= 0")
+	}
+	if m.RouteRatio, err = envcfg.OptionalFloat("DWSS_BENCH_ROUTE_RATIO", 0); err != nil {
+		return m, err
+	}
+	if m.RouteRatio < 0 || m.RouteRatio > 1 {
+		return m, fmt.Errorf("DWSS_BENCH_ROUTE_RATIO must be in [0, 1]")
 	}
 	if m.PostLoadSettleMs, err = envcfg.OptionalInt("DWSS_BENCH_POST_LOAD_SETTLE_MS", 3000); err != nil {
 		return m, err

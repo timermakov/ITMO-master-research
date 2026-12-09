@@ -9,11 +9,11 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/itmo-vkr/dwss/internal/envcfg"
 	"github.com/itmo-vkr/dwss/benchmark/internal/experiment"
 	"github.com/itmo-vkr/dwss/benchmark/internal/profile"
 	"github.com/itmo-vkr/dwss/benchmark/internal/progress"
 	"github.com/itmo-vkr/dwss/benchmark/internal/report"
+	"github.com/itmo-vkr/dwss/internal/envcfg"
 )
 
 func main() {
@@ -209,6 +209,12 @@ func runScenarios(ctx context.Context, m profile.Manifest, names []string, inter
 			}
 		case "route-p", "route-c":
 			res, err := experiment.RunRouteScenario(ctx, m, strings.TrimPrefix(name, "route-"))
+			if err != nil {
+				return nil, nil, nil, nil, nil, err
+			}
+			routeResults = append(routeResults, res)
+		case "steady-d", "steady-p", "steady-c":
+			res, err := experiment.RunSteadyScenario(ctx, m, strings.TrimPrefix(name, "steady-"), m.RouteRatio)
 			if err != nil {
 				return nil, nil, nil, nil, nil, err
 			}

@@ -155,6 +155,7 @@ type RatioSample struct {
 type RouteResult struct {
 	Scenario           string                  `json:"scenario"`
 	Route              string                  `json:"route"`
+	MirrorRatio        float64                 `json:"mirrorRatio"`
 	Clients            int                     `json:"clients"`
 	SessionID          string                  `json:"sessionId"`
 	TReadyMs           int64                   `json:"tReadyMs"`
@@ -362,6 +363,8 @@ func RunRouteScenario(ctx context.Context, m profile.Manifest, route string) (Ro
 func buildAttacks(ctx context.Context, m profile.Manifest, route string, rec *routes.Recorder) ([]*routes.Attack, []func(), error) {
 	path := fmt.Sprintf("/work?seed=%d&samples=%d", m.Seed, m.Samples)
 	switch route {
+	case "d":
+		return routes.DirectAttacks(m.ActiveURL, path, m.Clients, m.RPS, m.RequestTimeout(), m.MaxWorkersPerClient, rec), nil, nil
 	case "p":
 		return routes.ProxyAttacks(m.ProxyURL, path, m.Clients, m.RPS, m.RequestTimeout(), m.MaxWorkersPerClient, rec), nil, nil
 	case "c":

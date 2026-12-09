@@ -78,11 +78,10 @@ func distributeRate(n, rps int) []int {
 	return rates
 }
 
-// ProxyAttacks builds n vegeta attackers hitting the proxy (route P).
-func ProxyAttacks(proxyURL, path string, n, rps int, timeout time.Duration, maxWorkers int, rec *Recorder) []*Attack {
+func httpAttacks(baseURL, path string, n, rps int, timeout time.Duration, maxWorkers int, rec *Recorder) []*Attack {
 	out := make([]*Attack, 0, n)
 	rates := distributeRate(n, rps)
-	tg := vegeta.NewStaticTargeter(vegeta.Target{Method: http.MethodGet, URL: proxyURL + path})
+	tg := vegeta.NewStaticTargeter(vegeta.Target{Method: http.MethodGet, URL: baseURL + path})
 	for i := 0; i < n; i++ {
 		atk := vegeta.NewAttacker(
 			vegeta.Client(&http.Client{
@@ -95,6 +94,16 @@ func ProxyAttacks(proxyURL, path string, n, rps int, timeout time.Duration, maxW
 		out = append(out, &Attack{atk: atk, tg: tg, freq: rates[i]})
 	}
 	return out
+}
+
+// ProxyAttacks builds n vegeta attackers hitting the proxy (route P).
+func ProxyAttacks(proxyURL, path string, n, rps int, timeout time.Duration, maxWorkers int, rec *Recorder) []*Attack {
+	return httpAttacks(proxyURL, path, n, rps, timeout, maxWorkers, rec)
+}
+
+// DirectAttacks builds n vegeta attackers hitting active without routing or mirroring.
+func DirectAttacks(activeURL, path string, n, rps int, timeout time.Duration, maxWorkers int, rec *Recorder) []*Attack {
+	return httpAttacks(activeURL, path, n, rps, timeout, maxWorkers, rec)
 }
 
 // ClientAttacks builds n vegeta attackers routed through clientroute (route C).
