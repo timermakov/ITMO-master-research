@@ -2,13 +2,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from figures_v4 import plot_warmup
+from figures_v4 import plot_warmup, warmup_groups
 
 
-def run(route, ramp="steps"):
+def run(route, ramp="steps", clients=4, ready_ms=30000):
     return {
         "group": f"warmup-{ramp}", "route": route, "valid": True,
-        "tReadyMs": 30000, "environmentIssue": False,
+        "clients": clients, "tReadyMs": ready_ms, "environmentIssue": False,
     }
 
 
@@ -20,6 +20,15 @@ class FiguresV4Test(unittest.TestCase):
             self.assertFalse(output.exists())
             plot_warmup([run("p"), run("c")], str(output))
             self.assertTrue(output.exists())
+
+    def test_warmup_range_uses_four_clients_only(self):
+        groups = warmup_groups([
+            run("p", ramp="fixed", clients=1, ready_ms=20000),
+            run("p", ramp="fixed", clients=4, ready_ms=10000),
+            run("c", ramp="fixed", clients=4, ready_ms=10000),
+        ])
+        self.assertEqual(groups["fixed"]["p"], [10.0])
+        self.assertEqual(groups["fixed"]["c"], [10.0])
 
 
 if __name__ == "__main__":

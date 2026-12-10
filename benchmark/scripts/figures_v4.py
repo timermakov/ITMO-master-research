@@ -55,13 +55,18 @@ def plot_route_grid(runs, out_path, title):
     plt.close(fig)
 
 
-def plot_warmup(runs, out_path):
+def warmup_groups(runs):
     groups = {}
     for run in runs:
-        if not run["group"].startswith("warmup-") or not run["valid"]:
+        if not run["group"].startswith("warmup-") or not run["valid"] or run.get("clients") != 4:
             continue
         ramp = run["group"].removeprefix("warmup-")
         groups.setdefault(ramp, {}).setdefault(run["route"], []).append(run["tReadyMs"] / 1000)
+    return groups
+
+
+def plot_warmup(runs, out_path):
+    groups = warmup_groups(runs)
     if not groups:
         return
     ramps = [
@@ -183,7 +188,7 @@ def main():
             path = os.path.join(out_dir, name)
             plot_route_grid(subset, path, title)
             outputs.append(path)
-    warmup = [run for run in runs if run["group"].startswith("warmup-")]
+    warmup = [run for run in runs if run["group"].startswith("warmup-") and run["clients"] == 4]
     if warmup:
         path = os.path.join(out_dir, "warmup_ramp.png")
         plot_warmup(warmup, path)
