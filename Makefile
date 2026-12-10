@@ -51,6 +51,8 @@ results-v4:
 	python benchmark/scripts/conclusions_v4.py results/v4/analysis
 	python benchmark/scripts/validate_v4.py results/v4
 	python benchmark/scripts/audit_series.py results/v4/steady results/v4/analysis/audit-steady.json
+	if [ -d results/v4/warmup-steps ]; then python benchmark/scripts/audit_series.py results/v4/warmup-steps results/v4/analysis/audit-warmup-steps.json; fi
+	if [ -d results/v4/capacity ]; then python benchmark/scripts/audit_series.py results/v4/capacity results/v4/analysis/audit-capacity.json; fi
 	python benchmark/scripts/verify_hashes.py results/v4
 	python benchmark/scripts/figures_v4.py results/v4
 
