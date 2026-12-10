@@ -33,6 +33,9 @@ def validate_payload(path):
             errors.append(f"{scenario}: error breakdown sum mismatch")
         if failed and "errorExamples" in result and not result["errorExamples"]:
             errors.append(f"{scenario}: missing error examples")
+        examples = result.get("errorExamples") or {}
+        if any("Only one usage of each socket address" in str(example) for example in examples.values()):
+            errors.append(f"{scenario}: local TCP port exhaustion")
 
         phases = result.get("phases") or []
         if scenario.startswith("route-"):

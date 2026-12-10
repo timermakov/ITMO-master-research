@@ -39,6 +39,17 @@ class ValidateV4Test(unittest.TestCase):
         self.assertTrue(any("started != ok + failed" in error for error in errors))
         self.assertTrue(any("timeline starts" in error for error in errors))
 
+    def test_rejects_local_tcp_port_exhaustion(self):
+        value = payload()
+        value["routes"][0].update({
+            "requestsOk": 4,
+            "requestsFailed": 1,
+            "errorBreakdown": {"transport": 1},
+            "errorExamples": {"transport": "connectex: Only one usage of each socket address is normally permitted."},
+        })
+        errors = validate_payload(self.write(value))
+        self.assertIn("steady-p: local TCP port exhaustion", errors)
+
 
 if __name__ == "__main__":
     unittest.main()

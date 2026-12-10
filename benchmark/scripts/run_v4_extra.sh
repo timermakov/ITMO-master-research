@@ -45,8 +45,14 @@ while read -r rps clients scenario ratio; do
             exit 1
         fi
         echo "[v4-extra] rep=$rep rps=$rps clients=$clients scenario=$scenario ratio=$ratio"
+        if [[ "${OSTYPE:-}" == msys* ]]; then
+            python scripts/tcp_state.py > "$out/tcp-before.json"
+        fi
         DWSS_BENCH_RPS=$rps DWSS_BENCH_CLIENTS=$clients DWSS_BENCH_ROUTE_RATIO=$ratio \
             go run ./cmd/bench run --scenarios "$scenario" --out "$out" 2>&1 | tee "$out/run.log"
+        if [[ "${OSTYPE:-}" == msys* ]]; then
+            python scripts/tcp_state.py > "$out/tcp-after.json"
+        fi
         python scripts/check_routes.py "$out/routes.json" | tee "$out/check.json"
         sleep 10
     done
