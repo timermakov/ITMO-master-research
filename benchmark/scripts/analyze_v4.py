@@ -64,6 +64,7 @@ def load_runs(base):
                 "gcPauseDeltaMs": runtime_samples[-1]["gcPauseTotalMs"] - runtime_samples[0]["gcPauseTotalMs"] if len(runtime_samples) > 1 else 0,
                 "environmentIssue": False,
             })
+    runs.sort(key=lambda run: run["startedAt"])
     return runs
 
 
