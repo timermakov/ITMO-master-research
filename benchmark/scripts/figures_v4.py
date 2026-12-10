@@ -193,7 +193,7 @@ def main():
             outputs.append(resource_path)
     manifest = {
         "figures": [{"path": os.path.basename(path), "sha256": sha256(path)} for path in outputs if os.path.exists(path)],
-        "sources": [{"path": run["path"], "startedAt": run["startedAt"]} for run in runs],
+        "sources": [{"path": run["path"], "startedAt": run["startedAt"], "sha256": run["sha256"]} for run in runs],
     }
     with open(os.path.join(out_dir, "manifest.json"), "w", encoding="utf-8") as target:
         json.dump(manifest, target, ensure_ascii=False, indent=2)
