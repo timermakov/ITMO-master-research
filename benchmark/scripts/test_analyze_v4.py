@@ -55,6 +55,7 @@ class AnalyzeV4Test(unittest.TestCase):
                 directory.joinpath("routes.json").write_text(json.dumps(payload), encoding="utf-8")
             runs = load_runs(base)
             self.assertEqual([run["startedAt"] for run in runs], ["2026-12-10T01:00:00Z", "2026-12-10T02:00:00Z"])
+            self.assertTrue(all(len(run["sha256"]) == 64 for run in runs))
 
 
 if __name__ == "__main__":

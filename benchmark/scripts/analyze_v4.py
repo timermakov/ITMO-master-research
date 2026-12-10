@@ -3,6 +3,7 @@ import argparse
 import csv
 import datetime
 import glob
+import hashlib
 import json
 import os
 import random
@@ -17,6 +18,8 @@ def median(values):
 def load_runs(base):
     runs = []
     for path in sorted(glob.glob(os.path.join(base, "**", "routes.json"), recursive=True)):
+        with open(path, "rb") as source:
+            digest = hashlib.sha256(source.read()).hexdigest()
         with open(path, encoding="utf-8") as source:
             payload = json.load(source)
         manifest = payload["manifest"]
@@ -28,6 +31,7 @@ def load_runs(base):
             rep = int(match.group(1)) if match else None
             runs.append({
                 "path": relative,
+                "sha256": digest,
                 "group": relative.split(os.sep)[0],
                 "rep": rep,
                 "startedAt": manifest["startedAt"],
@@ -159,7 +163,7 @@ def paired_deltas(runs):
 
 def write_csv(path, runs):
     fields = [
-        "path", "group", "rep", "startedAt", "gitCommit", "gitDirty", "gomaxprocs",
+        "path", "sha256", "group", "rep", "startedAt", "gitCommit", "gitDirty", "gomaxprocs",
         "scenario", "route", "rps", "clients", "ratio", "valid", "environmentIssue",
         "requestsStarted", "offeredRps", "errorShare", "p50Ns", "p95Ns", "p99Ns",
         "serverP50Ns", "serverP99Ns", "tReadyMs", "tFirstNs", "shadowFidelity", "drainCompleted",
