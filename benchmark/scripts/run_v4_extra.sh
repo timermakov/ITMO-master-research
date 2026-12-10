@@ -54,6 +54,6 @@ done < <(python - "$analysis" <<'PY'
 import json, sys
 p = json.load(open(sys.argv[1], encoding="utf-8"))
 for item in p.get("highVariance", []):
-    print(item["rps"], item["clients"], item["scenario"], item["ratio"])
+    print(item["rps"], item["clients"], item["scenario"], f"{item['ratio']:.1f}")
 PY
 )
