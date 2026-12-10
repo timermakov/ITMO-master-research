@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+import glob
+import json
+import os
+import sys
+
+
+def validate_payload(path):
+    with open(path, encoding="utf-8") as source:
+        payload = json.load(source)
+    manifest = payload["manifest"]
+    errors = []
+    if manifest.get("protocolVersion") != "4":
+        errors.append("protocol_version")
+    for result in payload.get("routes") or []:
+        scenario = result.get("scenario", "unknown")
+        started = result.get("requestsStarted", 0)
+        ok = result.get("requestsOk", 0)
+        failed = result.get("requestsFailed", 0)
+        if started != ok + failed:
+            errors.append(f"{scenario}: started != ok + failed")
+        if not result.get("valid", False):
+            errors.append(f"{scenario}: invalid")
+        latencies = [result.get("p50Ns", 0), result.get("p95Ns", 0), result.get("p99Ns", 0)]
+        if latencies != sorted(latencies):
+            errors.append(f"{scenario}: latency percentiles are not ordered")
+        server = [result.get("serverP50Ns", 0), result.get("serverP95Ns", 0), result.get("serverP99Ns", 0)]
+        if server != sorted(server):
+            errors.append(f"{scenario}: server percentiles are not ordered")
+        breakdown = result.get("errorBreakdown") or {}
+        if sum(breakdown.values()) != failed:
+            errors.append(f"{scenario}: error breakdown sum mismatch")
+        if failed and "errorExamples" in result and not result["errorExamples"]:
+            errors.append(f"{scenario}: missing error examples")
+
+        phases = result.get("phases") or []
+        if scenario.startswith("steady-"):
+            if result.get("measurementSec") != 60:
+                errors.append(f"{scenario}: measurement window is not 60 seconds")
+            steady = next((phase for phase in phases if phase.get("name") == "steady"), None)
+            if steady is None:
+                errors.append(f"{scenario}: missing steady phase")
+                continue
+            begin, end = int(steady["startSec"]), int(steady["endSec"])
+            timeline_started = sum(
+                row["started"] for row in result.get("timeline", [])
+                if begin <= row["sec"] < end
+            )
+            if timeline_started != started:
+                errors.append(f"{scenario}: timeline starts {timeline_started} != window starts {started}")
+            if steady.get("requestsStarted") != started:
+                errors.append(f"{scenario}: phase starts mismatch")
+            ratio = result.get("mirrorRatio", 0)
+            if result.get("route") != "d" and ratio > 0:
+                if not any(sample.get("enabled") and sample.get("ratio") == ratio for sample in result.get("ratioTimeline", [])):
+                    errors.append(f"{scenario}: fixed ratio missing in ratioTimeline")
+    return errors
+
+
+def main():
+    base = sys.argv[1] if len(sys.argv) > 1 else "results/v4"
+    failures = {}
+    for path in sorted(glob.glob(os.path.join(base, "**", "routes.json"), recursive=True)):
+        errors = validate_payload(path)
+        if errors:
+            failures[path] = errors
+    print(json.dumps({"files": len(glob.glob(os.path.join(base, "**", "routes.json"), recursive=True)), "failures": failures}, ensure_ascii=False, indent=2))
+    return bool(failures)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
