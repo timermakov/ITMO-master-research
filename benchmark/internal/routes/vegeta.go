@@ -79,6 +79,14 @@ func distributeRate(n, rps int) []int {
 	return rates
 }
 
+func newHTTPTransport(maxConnsPerHost int) *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConns = maxConnsPerHost
+	transport.MaxIdleConnsPerHost = maxConnsPerHost
+	transport.MaxConnsPerHost = maxConnsPerHost
+	return transport
+}
+
 func httpAttacks(baseURL, path string, n, rps int, timeout time.Duration, maxWorkers int, rec *Recorder) []*Attack {
 	out := make([]*Attack, 0, n)
 	rates := distributeRate(n, rps)
@@ -87,7 +95,7 @@ func httpAttacks(baseURL, path string, n, rps int, timeout time.Duration, maxWor
 		atk := vegeta.NewAttacker(
 			vegeta.Client(&http.Client{
 				Timeout:   timeout,
-				Transport: &captureTransport{base: http.DefaultTransport, rec: rec},
+				Transport: &captureTransport{base: newHTTPTransport(maxWorkers), rec: rec},
 			}),
 			vegeta.Workers(uint64(min(10, maxWorkers))),
 			vegeta.MaxWorkers(uint64(maxWorkers)),
@@ -119,10 +127,11 @@ func ClientAttacks(ctx context.Context, zkEndpoints []string, service, path stri
 	for i := 0; i < n; i++ {
 		src := clientroute.NewZKSource(zkEndpoints, service, 10*time.Second, nil)
 		c, err := clientroute.NewClient(ctx, clientroute.Config{
-			ClientID:          fmt.Sprintf("client-%d", i+1),
-			HTTPTimeout:       timeout,
-			ShadowMaxInFlight: shadowMaxInFlight,
-			ResolveAddr:       resolveAddr,
+			ClientID:            fmt.Sprintf("client-%d", i+1),
+			HTTPTimeout:         timeout,
+			HTTPMaxConnsPerHost: maxWorkers,
+			ShadowMaxInFlight:   shadowMaxInFlight,
+			ResolveAddr:         resolveAddr,
 		}, src)
 		if err != nil {
 			for _, cl := range closers {

@@ -30,6 +30,8 @@ type Config struct {
 	ClientID string
 	// HTTPTimeout bounds one primary request attempt.
 	HTTPTimeout time.Duration
+	// HTTPMaxConnsPerHost bounds open and idle connections to each instance.
+	HTTPMaxConnsPerHost int
 	// MaxAttempts bounds primary retries across known instances (>= 1).
 	MaxAttempts int
 	// ShadowMaxInFlight bounds concurrent shadow requests. Excess copies are dropped.
@@ -82,6 +84,9 @@ func NewClient(ctx context.Context, cfg Config, src Source) (*Client, error) {
 	if cfg.HTTPTimeout <= 0 {
 		cfg.HTTPTimeout = 10 * time.Second
 	}
+	if cfg.HTTPMaxConnsPerHost <= 0 {
+		cfg.HTTPMaxConnsPerHost = 64
+	}
 	if cfg.MaxAttempts < 1 {
 		cfg.MaxAttempts = 1
 	}
@@ -97,9 +102,12 @@ func NewClient(ctx context.Context, cfg Config, src Source) (*Client, error) {
 		return nil, fmt.Errorf("watch mirror: %w", err)
 	}
 	c := &Client{
-		cfg:         cfg,
-		src:         src,
-		http:        &http.Client{Timeout: cfg.HTTPTimeout},
+		cfg: cfg,
+		src: src,
+		http: &http.Client{
+			Timeout:   cfg.HTTPTimeout,
+			Transport: newHTTPTransport(cfg.HTTPMaxConnsPerHost),
+		},
 		rand:        rand.New(rand.NewSource(time.Now().UnixNano())),
 		instances:   map[string]warmkit.InstanceRecord{},
 		metrics:     newMetrics(cfg.ClientID),
@@ -143,6 +151,7 @@ func (c *Client) Close() error {
 	c.cancel()
 	c.wg.Wait()
 	c.shadowWG.Wait()
+	c.http.CloseIdleConnections()
 	return c.src.Close()
 }
 

@@ -353,3 +353,59 @@ func TestShadowLimitUnderBurst(t *testing.T) {
 	close(release)
 	c.shadowWG.Wait()
 }
+
+func TestHTTPConnectionPoolSettings(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		cfg  Config
+		want int
+	}{
+		{name: "default", cfg: Config{}, want: 64},
+		{name: "configured", cfg: Config{HTTPMaxConnsPerHost: 7}, want: 7},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c := newTestClient(t, newFakeSource(), test.cfg)
+			transport, ok := c.http.Transport.(*http.Transport)
+			if !ok {
+				t.Fatalf("transport type = %T", c.http.Transport)
+			}
+			if transport.MaxConnsPerHost != test.want || transport.MaxIdleConnsPerHost != test.want {
+				t.Fatalf("per-host limits = %d/%d, want %d", transport.MaxConnsPerHost, transport.MaxIdleConnsPerHost, test.want)
+			}
+			if transport.MaxIdleConns != 2*test.want {
+				t.Fatalf("total idle limit = %d, want %d", transport.MaxIdleConns, 2*test.want)
+			}
+		})
+	}
+}
+
+func TestPrimaryReusesConnection(t *testing.T) {
+	addresses := make(chan string, 3)
+	active := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		addresses <- r.RemoteAddr
+	}))
+	defer active.Close()
+
+	src := newFakeSource()
+	c := newTestClient(t, src, Config{})
+	src.instCh <- map[string]warmkit.InstanceRecord{
+		"active-1": {Addr: addrOf(active), State: warmkit.StateActive, Role: "active"},
+	}
+	src.mirrorCh <- warmkit.MirrorConfig{}
+	if err := c.WaitReady(context.Background()); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+
+	var first string
+	for i := 0; i < 3; i++ {
+		if _, _, err := c.Do(context.Background(), "/work"); err != nil {
+			t.Fatalf("Do %d: %v", i, err)
+		}
+		address := <-addresses
+		if i == 0 {
+			first = address
+		} else if address != first {
+			t.Fatalf("request %d used %s, want reused connection %s", i+1, address, first)
+		}
+	}
+}

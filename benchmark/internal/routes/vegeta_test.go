@@ -40,6 +40,20 @@ func TestCaptureTransportLatencyIncludesResponseBody(t *testing.T) {
 	}
 }
 
+func TestHTTPTransportPoolMatchesWorkers(t *testing.T) {
+	transport := newHTTPTransport(7)
+	defer transport.CloseIdleConnections()
+	if transport.MaxConnsPerHost != 7 || transport.MaxIdleConnsPerHost != 7 {
+		t.Fatalf("per-host limits = %d/%d, want 7", transport.MaxConnsPerHost, transport.MaxIdleConnsPerHost)
+	}
+	if transport.MaxIdleConns != 7 {
+		t.Fatalf("total idle limit = %d, want 7", transport.MaxIdleConns)
+	}
+	if transport.IdleConnTimeout != 90*time.Second {
+		t.Fatalf("idle timeout = %v, want default 90s", transport.IdleConnTimeout)
+	}
+}
+
 func TestHTTPAttacksMaxWorkersBoundsConcurrency(t *testing.T) {
 	var current int64
 	var maximum int64

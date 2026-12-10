@@ -16,6 +16,14 @@ type Result struct {
 	Err       error
 }
 
+func newHTTPTransport(maxConnsPerHost int) *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConns = 2 * maxConnsPerHost
+	transport.MaxIdleConnsPerHost = maxConnsPerHost
+	transport.MaxConnsPerHost = maxConnsPerHost
+	return transport
+}
+
 // Transport adapts Client to http.RoundTripper, so standard tooling (vegeta
 // and any http.Client-based load driver) can drive route C through the
 // client-side mirroring library.
