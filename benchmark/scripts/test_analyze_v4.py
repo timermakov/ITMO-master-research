@@ -1,6 +1,9 @@
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
-from analyze_v4 import aggregate, mark_shared_environment_issues, paired_deltas
+from analyze_v4 import aggregate, load_runs, mark_shared_environment_issues, paired_deltas
 
 
 def run(route, p99=1_000_000, server_p99=500_000, valid=True):
@@ -31,6 +34,19 @@ class AnalyzeV4Test(unittest.TestCase):
         deltas = paired_deltas(runs)
         self.assertEqual(len(deltas["deltas"]), 1)
         self.assertEqual(deltas["deltas"][0]["p99DeltaNs"], 1_999_000_000)
+
+    def test_load_runs_sorts_by_start_time(self):
+        with tempfile.TemporaryDirectory() as base:
+            for name, started in [("late", "2026-12-10T02:00:00Z"), ("early", "2026-12-10T01:00:00Z")]:
+                directory = Path(base, name)
+                directory.mkdir()
+                payload = {
+                    "manifest": {"startedAt": started, "rps": 50, "clients": 1},
+                    "routes": [{"scenario": "steady-p", "route": "p", "valid": True}],
+                }
+                directory.joinpath("routes.json").write_text(json.dumps(payload), encoding="utf-8")
+            runs = load_runs(base)
+            self.assertEqual([run["startedAt"] for run in runs], ["2026-12-10T01:00:00Z", "2026-12-10T02:00:00Z"])
 
 
 if __name__ == "__main__":
