@@ -72,3 +72,26 @@ class ValidateCapacityGridTest(unittest.TestCase):
         self.assertEqual(validate_capacity_paths(paths), [])
         errors = validate_capacity_paths(paths[1:])
         self.assertTrue(errors)
+
+class ValidateWarmupBoundaryTest(unittest.TestCase):
+    def test_ready_boundary_late_start_is_limited(self):
+        value = payload()
+        value["manifest"]["readyAfter"] = 100
+        value["routes"][0].update({
+            "scenario": "route-p", "measurementSec": 20.0, "tReadyMs": 20000,
+            "tFirstNs": 500000, "shadowCountAtProbe": 100,
+            "shadowExpected": 100.0, "shadowFidelity": 1.0,
+            "phases": [{"name": "measurement", "startSec": 0, "endSec": 20, "requestsStarted": 5}],
+        })
+        handle = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".json", delete=False)
+        with handle:
+            json.dump(value, handle)
+        self.addCleanup(Path(handle.name).unlink)
+        value["routes"][0]["timeline"] = [{"sec": 0, "started": 7}]
+        with open(handle.name, "w", encoding="utf-8") as target:
+            json.dump(value, target)
+        self.assertEqual(validate_payload(handle.name), [])
+        value["routes"][0]["timeline"] = [{"sec": 0, "started": 8}]
+        with open(handle.name, "w", encoding="utf-8") as target:
+            json.dump(value, target)
+        self.assertTrue(validate_payload(handle.name))

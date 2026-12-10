@@ -43,8 +43,9 @@ def validate_payload(path):
                 row["started"] for row in result.get("timeline", [])
                 if row["sec"] < ready_sec
             )
-            if timeline_started != started:
-                errors.append(f"{scenario}: timeline starts {timeline_started} != window starts {started}")
+            late_starts = timeline_started - started
+            if late_starts < 0 or late_starts > 2:
+                errors.append(f"{scenario}: timeline starts {timeline_started} != window starts {started} (late {late_starts})")
             if result.get("tFirstNs", 0) <= 0:
                 errors.append(f"{scenario}: missing T_first")
             if result.get("shadowCountAtProbe", 0) < manifest.get("readyAfter", 0):

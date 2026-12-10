@@ -64,7 +64,12 @@ def plot_warmup(runs, out_path):
         groups.setdefault(ramp, {}).setdefault(run["route"], []).append(run["tReadyMs"] / 1000)
     if not groups:
         return
-    ramps = [ramp for ramp in ["steps", "fixed", "linear"] if ramp in groups]
+    ramps = [
+        ramp for ramp in ["steps", "fixed", "linear"]
+        if ramp in groups and all(groups[ramp].get(route) for route in "pc")
+    ]
+    if not ramps:
+        return
     fig, ax = plt.subplots(figsize=(7.2, 4.2))
     width = 0.35
     for index, route in enumerate("pc"):
