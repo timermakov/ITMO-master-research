@@ -124,7 +124,7 @@ def bootstrap_median_ci(values, iterations=5000):
 def paired_deltas(runs):
     groups = {}
     for run in runs:
-        if run["ratio"] == 0 and run["route"] in "pc" and run["rep"] is not None:
+        if run["route"] in "pc" and run["rep"] is not None:
             key = (run["group"], run["rep"], run["rps"], run["clients"], run["ratio"])
             groups.setdefault(key, {})[run["route"]] = run
     deltas = []

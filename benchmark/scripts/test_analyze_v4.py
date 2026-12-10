@@ -35,6 +35,14 @@ class AnalyzeV4Test(unittest.TestCase):
         self.assertEqual(len(deltas["deltas"]), 1)
         self.assertEqual(deltas["deltas"][0]["p99DeltaNs"], 1_999_000_000)
 
+    def test_paired_deltas_include_nonzero_mirror_ratio(self):
+        runs = [run("p"), run("c")]
+        for item in runs:
+            item["ratio"] = 1.0
+        deltas = paired_deltas(runs)
+        self.assertEqual(len(deltas["deltas"]), 1)
+        self.assertEqual(deltas["deltas"][0]["ratio"], 1.0)
+
     def test_load_runs_sorts_by_start_time(self):
         with tempfile.TemporaryDirectory() as base:
             for name, started in [("late", "2026-12-10T02:00:00Z"), ("early", "2026-12-10T01:00:00Z")]:
