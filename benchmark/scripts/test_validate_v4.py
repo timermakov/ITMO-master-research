@@ -42,3 +42,20 @@ class ValidateV4Test(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class ValidateWarmupV4Test(unittest.TestCase):
+    def test_valid_warmup_payload(self):
+        value = payload()
+        value["manifest"]["readyAfter"] = 100
+        value["routes"][0].update({
+            "scenario": "route-p", "measurementSec": 20.0, "tReadyMs": 20000,
+            "tFirstNs": 500000, "shadowCountAtProbe": 100,
+            "shadowExpected": 100.0, "shadowFidelity": 1.0,
+            "phases": [{"name": "measurement", "startSec": 0, "endSec": 20, "requestsStarted": 5}],
+            "timeline": [{"sec": 0, "started": 5}],
+        })
+        handle = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".json", delete=False)
+        with handle:
+            json.dump(value, handle)
+        self.addCleanup(Path(handle.name).unlink)
+        self.assertEqual(validate_payload(handle.name), [])

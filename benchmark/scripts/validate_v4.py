@@ -34,6 +34,22 @@ def validate_payload(path):
             errors.append(f"{scenario}: missing error examples")
 
         phases = result.get("phases") or []
+        if scenario.startswith("route-"):
+            ready_sec = result.get("tReadyMs", 0) / 1000
+            if ready_sec <= 0 or abs(result.get("measurementSec", 0) - ready_sec) > 0.002:
+                errors.append(f"{scenario}: measurement window does not match T_ready")
+            timeline_started = sum(
+                row["started"] for row in result.get("timeline", [])
+                if row["sec"] < ready_sec
+            )
+            if timeline_started != started:
+                errors.append(f"{scenario}: timeline starts {timeline_started} != window starts {started}")
+            if result.get("tFirstNs", 0) <= 0:
+                errors.append(f"{scenario}: missing T_first")
+            if result.get("shadowCountAtProbe", 0) < manifest.get("readyAfter", 0):
+                errors.append(f"{scenario}: shadow count below readyAfter")
+            if result.get("shadowExpected", 0) <= 0 or result.get("shadowFidelity", 0) <= 0:
+                errors.append(f"{scenario}: invalid shadow expectation or fidelity")
         if scenario.startswith("steady-"):
             if result.get("measurementSec") != 60:
                 errors.append(f"{scenario}: measurement window is not 60 seconds")
