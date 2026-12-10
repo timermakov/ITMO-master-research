@@ -22,6 +22,7 @@ if [[ ! -f "$analysis" ]]; then
 fi
 
 while read -r rps clients scenario ratio; do
+    ratio=${ratio%$'\r'}
     [[ -z "$rps" ]] && continue
     for rep in 4 5; do
         out="$base/steady/r${rep}-rps${rps}-c${clients}-${scenario}-ratio${ratio}"
