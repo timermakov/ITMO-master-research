@@ -1,4 +1,4 @@
-.PHONY: test vet lint build tidy profile-cpu profile-flame profile-heap load compose-up compose-down bench-s0 bench-s-ref bench-s-dw bench-overhead bench-h4 bench-all figures
+.PHONY: test vet lint build tidy profile-cpu profile-flame profile-heap load compose-up compose-down bench-s0 bench-s-ref bench-s-dw bench-overhead bench-h4 bench-all figures results-v4
 
 ifneq (,$(wildcard .env.local))
 include .env.local
@@ -45,6 +45,14 @@ build:
 	cd cmd/mirror-proxy && go build -o ../../bin/mirror-proxy .
 	cd cmd/warmup-coordinator && go build -o ../../bin/warmup-coordinator .
 	cd benchmark && go build -o ../bin/bench ./cmd/bench
+
+results-v4:
+	python benchmark/scripts/analyze_v4.py results/v4
+	python benchmark/scripts/conclusions_v4.py results/v4/analysis
+	python benchmark/scripts/validate_v4.py results/v4
+	python benchmark/scripts/audit_series.py results/v4/steady results/v4/analysis/audit-steady.json
+	python benchmark/scripts/verify_hashes.py results/v4
+	python benchmark/scripts/figures_v4.py results/v4
 
 tidy:
 	go work sync
