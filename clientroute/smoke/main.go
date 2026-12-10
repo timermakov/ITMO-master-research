@@ -23,7 +23,7 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) && len(c.Instances()) == 0 {
