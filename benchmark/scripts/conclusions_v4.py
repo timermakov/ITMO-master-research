@@ -3,6 +3,27 @@ import argparse
 import datetime
 import json
 import os
+import statistics
+
+
+def high_variance(runs, threshold=0.4):
+    groups = {}
+    for run in runs:
+        if run["group"] != "steady":
+            continue
+        key = (run["scenario"], run["rps"], run["clients"], run["ratio"])
+        groups.setdefault(key, []).append(run["p99Ns"])
+    out = []
+    for key, values in sorted(groups.items()):
+        if len(values) < 2 or statistics.mean(values) == 0:
+            continue
+        cv = statistics.stdev(values) / statistics.mean(values)
+        if cv > threshold:
+            out.append({
+                "scenario": key[0], "rps": key[1], "clients": key[2], "ratio": key[3],
+                "p99NsValues": values, "cv": cv, "suggestedReps": 5,
+            })
+    return out
 
 
 def is_slo_failure(item, target_rps):
@@ -52,6 +73,7 @@ def build_evidence(summary):
             "sharedEnvironmentExclusions": len(summary.get("sharedEnvironmentExclusions") or []),
         },
         "knees": find_knees(aggregates),
+        "highVariance": high_variance(runs),
         "shadowIssues": [
             {
                 "group": item["group"], "scenario": item["scenario"], "rps": item["rps"],
