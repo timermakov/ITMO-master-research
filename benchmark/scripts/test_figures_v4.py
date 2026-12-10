@@ -1,8 +1,11 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from figures_v4 import plot_warmup, warmup_groups
+import matplotlib.pyplot as plt
+
+from figures_v4 import plot_route_grid, plot_warmup, warmup_groups
 
 
 def run(route, ramp="steps", clients=4, ready_ms=30000):
@@ -29,6 +32,19 @@ class FiguresV4Test(unittest.TestCase):
         ])
         self.assertEqual(groups["fixed"]["p"], [10.0])
         self.assertEqual(groups["fixed"]["c"], [10.0])
+
+    def test_capacity_lower_panel_shows_offered_rps(self):
+        value = {
+            "group": "capacity", "route": "p", "ratio": 1.0, "valid": True,
+            "environmentIssue": False, "rps": 500, "p99Ns": 100_000_000,
+            "offeredRps": 350.0, "errorShare": 0.0,
+        }
+        with tempfile.TemporaryDirectory() as base, patch("figures_v4.plt.close"):
+            plot_route_grid([value], str(Path(base, "capacity.png")), "Capacity", show_offered=True)
+            figure = plt.gcf()
+            self.assertEqual(figure.axes[1].get_ylabel(), "Фактический RPS")
+            self.assertEqual(list(figure.axes[1].lines[0].get_ydata()), [350.0])
+            plt.close(figure)
 
 
 if __name__ == "__main__":

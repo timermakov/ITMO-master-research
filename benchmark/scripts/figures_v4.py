@@ -28,7 +28,7 @@ def series(runs, route, ratio, field):
     return sorted((rps, statistics.median(values)) for rps, values in points.items())
 
 
-def plot_route_grid(runs, out_path, title):
+def plot_route_grid(runs, out_path, title, show_offered=False):
     ratios = sorted(set(run["ratio"] for run in runs))
     if not ratios:
         return
@@ -37,14 +37,15 @@ def plot_route_grid(runs, out_path, title):
         subset = [run for run in runs if run["ratio"] == ratio]
         for route in "dpc":
             p99 = series(subset, route, ratio, "p99Ns")
-            errors = series(subset, route, ratio, "errorShare")
+            lower = series(subset, route, ratio, "offeredRps" if show_offered else "errorShare")
             if p99:
                 axes[0][col].plot([x for x, _ in p99], [y / 1e6 for _, y in p99], marker="o", label=LABELS[route], color=COLORS[route])
-            if errors:
-                axes[1][col].plot([x for x, _ in errors], [100 * y for _, y in errors], marker="o", label=LABELS[route], color=COLORS[route])
+            if lower:
+                scale = 1 if show_offered else 100
+                axes[1][col].plot([x for x, _ in lower], [scale * y for _, y in lower], marker="o", label=LABELS[route], color=COLORS[route])
         axes[0][col].set_title(f"Доля {ratio:g}")
         axes[0][col].set_ylabel("P99 сквозной задержки, мс")
-        axes[1][col].set_ylabel("Ошибки, %")
+        axes[1][col].set_ylabel("Фактический RPS" if show_offered else "Ошибки, %")
         for row in range(2):
             axes[row][col].set_xlabel("Заданный RPS")
             axes[row][col].grid(alpha=0.25)
@@ -186,7 +187,7 @@ def main():
         subset = [run for run in runs if run["group"] == group and run["clients"] == 4]
         if subset:
             path = os.path.join(out_dir, name)
-            plot_route_grid(subset, path, title)
+            plot_route_grid(subset, path, title, show_offered=group == "capacity")
             outputs.append(path)
     warmup = [run for run in runs if run["group"].startswith("warmup-") and run["clients"] == 4]
     if warmup:
