@@ -2,6 +2,7 @@
 import glob
 import json
 import os
+import re
 import sys
 
 
@@ -73,6 +74,28 @@ def validate_payload(path):
     return errors
 
 
+def validate_capacity_paths(paths):
+    required = {
+        ("steady-d", "0"), ("steady-p", "0"), ("steady-c", "0"),
+        ("steady-p", "1.0"), ("steady-c", "1.0"),
+    }
+    groups = {}
+    for path in paths:
+        match = re.search(r"r(\d+)-rps(\d+)-c(\d+)-(steady-[dpc])-ratio(0|1\.0)(?:/|\\)routes\.json$", path)
+        if not match:
+            continue
+        key = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+        groups.setdefault(key, set()).add((match.group(4), match.group(5)))
+    errors = []
+    for (rep, rps, clients), present in sorted(groups.items()):
+        missing = sorted(required - present)
+        if missing:
+            errors.append(f"r{rep} rps{rps} c{clients}: missing {missing}")
+        if ("steady-d", "0") not in present:
+            errors.append(f"r{rep} rps{rps} c{clients}: missing direct control")
+    return errors
+
+
 def main():
     base = sys.argv[1] if len(sys.argv) > 1 else "results/v4"
     failures = {}
@@ -80,6 +103,9 @@ def main():
         errors = validate_payload(path)
         if errors:
             failures[path] = errors
+    capacity_errors = validate_capacity_paths(glob.glob(os.path.join(base, "capacity", "**", "routes.json"), recursive=True))
+    if capacity_errors:
+        failures["capacity"] = capacity_errors
     print(json.dumps({"files": len(glob.glob(os.path.join(base, "**", "routes.json"), recursive=True)), "failures": failures}, ensure_ascii=False, indent=2))
     return bool(failures)
 

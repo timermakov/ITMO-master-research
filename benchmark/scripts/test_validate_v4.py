@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from validate_v4 import validate_payload
+from validate_v4 import validate_capacity_paths, validate_payload
 
 
 def payload():
@@ -59,3 +59,16 @@ class ValidateWarmupV4Test(unittest.TestCase):
             json.dump(value, handle)
         self.addCleanup(Path(handle.name).unlink)
         self.assertEqual(validate_payload(handle.name), [])
+
+class ValidateCapacityGridTest(unittest.TestCase):
+    def test_requires_all_routes_and_direct_control(self):
+        paths = [
+            "capacity/r1-rps400-c4-steady-d-ratio0/routes.json",
+            "capacity/r1-rps400-c4-steady-p-ratio0/routes.json",
+            "capacity/r1-rps400-c4-steady-c-ratio0/routes.json",
+            "capacity/r1-rps400-c4-steady-p-ratio1.0/routes.json",
+            "capacity/r1-rps400-c4-steady-c-ratio1.0/routes.json",
+        ]
+        self.assertEqual(validate_capacity_paths(paths), [])
+        errors = validate_capacity_paths(paths[1:])
+        self.assertTrue(errors)
