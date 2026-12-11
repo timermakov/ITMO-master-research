@@ -2,11 +2,14 @@ package experiment
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/url"
 	"os"
 	"os/exec"
+	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,25 +22,179 @@ import (
 	"github.com/itmo-vkr/dwss/benchmark/internal/routes"
 )
 
+// RoutePairResult compares routes over paired cycles: one run per route per
+// cycle, so host drift hits both routes in the same window.
+type RoutePairResult struct {
+	Scenario            string      `json:"scenario"`
+	Clients             int         `json:"clients"`
+	Reps                int         `json:"reps"`
+	P                   RouteResult `json:"routeP"`
+	C                   RouteResult `json:"routeC"`
+	TFirstDeltasNs      []int64     `json:"tFirstDeltasNs"`
+	MedianTFirstDeltaNs int64       `json:"medianTFirstDeltaNs"`
+	ServerP50DeltasNs   []int64     `json:"serverP50DeltasNs"`
+}
+
+// RunRoutesPaired runs route P and C alternately, reps cycles each, and reports
+// medians per route plus per-cycle paired deltas (C minus P).
+func RunRoutesPaired(ctx context.Context, m profile.Manifest) (RoutePairResult, error) {
+	res := RoutePairResult{Scenario: "routes-paired", Clients: m.Clients, Reps: m.RouteReps}
+	var pRuns, cRuns []RouteResult
+	for cycle := 1; cycle <= m.RouteReps; cycle++ {
+		for _, route := range []string{"p", "c"} {
+			log.Printf("[routes-paired] cycle %d/%d route %s", cycle, m.RouteReps, route)
+			r, err := RunRouteScenario(ctx, m, route)
+			if err != nil {
+				return res, err
+			}
+			if route == "p" {
+				pRuns = append(pRuns, r)
+			} else {
+				cRuns = append(cRuns, r)
+			}
+		}
+		res.TFirstDeltasNs = append(res.TFirstDeltasNs, cRuns[len(cRuns)-1].TFirstNs-pRuns[len(pRuns)-1].TFirstNs)
+		res.ServerP50DeltasNs = append(res.ServerP50DeltasNs, cRuns[len(cRuns)-1].ServerP50Ns-pRuns[len(pRuns)-1].ServerP50Ns)
+	}
+	res.P = medianRouteResult(pRuns)
+	res.C = medianRouteResult(cRuns)
+	res.MedianTFirstDeltaNs = medianInt64(res.TFirstDeltasNs)
+	log.Printf("[routes-paired] medians: P tFirst=%dµs serverP50=%dµs | C tFirst=%dµs serverP50=%dµs | median delta tFirst=%dµs",
+		res.P.TFirstNs/1000, res.P.ServerP50Ns/1000, res.C.TFirstNs/1000, res.C.ServerP50Ns/1000, res.MedianTFirstDeltaNs/1000)
+	return res, nil
+}
+
+func medianInt64(v []int64) int64 {
+	if len(v) == 0 {
+		return 0
+	}
+	s := make([]int64, len(v))
+	copy(s, v)
+	sort.Slice(s, func(i, j int) bool { return s[i] < s[j] })
+	return s[len(s)/2]
+}
+
+// medianRouteResult aggregates per-cycle results by median of each metric.
+func medianRouteResult(runs []RouteResult) RouteResult {
+	if len(runs) == 0 {
+		return RouteResult{}
+	}
+	out := RouteResult{
+		Scenario: runs[0].Scenario,
+		Route:    runs[0].Route,
+		Clients:  runs[0].Clients,
+	}
+	out.TReadyMs = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.TReadyMs }))
+	out.MeasurementSec = medianFloat(mapFloat(runs, func(r RouteResult) float64 { return r.MeasurementSec }))
+	out.RequestsStarted = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.RequestsStarted }))
+	out.OfferedRPS = medianFloat(mapFloat(runs, func(r RouteResult) float64 { return r.OfferedRPS }))
+	out.DrainCompleted = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.DrainCompleted }))
+	out.Valid = true
+	for _, r := range runs {
+		if !r.Valid {
+			out.Valid = false
+		}
+	}
+	out.TFirstNs = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.TFirstNs }))
+	out.P50Ns = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.P50Ns }))
+	out.P95Ns = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.P95Ns }))
+	out.P99Ns = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.P99Ns }))
+	out.ServerP50Ns = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.ServerP50Ns }))
+	out.ServerP95Ns = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.ServerP95Ns }))
+	out.ServerP99Ns = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.ServerP99Ns }))
+	out.RequestsOK = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.RequestsOK }))
+	out.RequestsFailed = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.RequestsFailed }))
+	out.ShadowCountAtProbe = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.ShadowCountAtProbe }))
+	total := out.RequestsOK + out.RequestsFailed
+	if total > 0 {
+		out.ErrorShare = float64(out.RequestsFailed) / float64(total)
+	}
+	out.ShadowExpected = medianFloat(mapFloat(runs, func(r RouteResult) float64 { return r.ShadowExpected }))
+	if out.ShadowExpected > 0 {
+		out.ShadowFidelity = float64(out.ShadowCountAtProbe) / out.ShadowExpected
+	}
+	out.ShadowSent = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.ShadowSent }))
+	out.ShadowErrors = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.ShadowErrors }))
+	out.ShadowDropped = medianInt64(mapInt64(runs, func(r RouteResult) int64 { return r.ShadowDropped }))
+	return out
+}
+
+func mapInt64(runs []RouteResult, f func(RouteResult) int64) []int64 {
+	out := make([]int64, len(runs))
+	for i, r := range runs {
+		out[i] = f(r)
+	}
+	return out
+}
+
+func mapFloat(runs []RouteResult, f func(RouteResult) float64) []float64 {
+	out := make([]float64, len(runs))
+	for i, r := range runs {
+		out[i] = f(r)
+	}
+	return out
+}
+
+func medianFloat(v []float64) float64 {
+	if len(v) == 0 {
+		return 0
+	}
+	s := make([]float64, len(v))
+	copy(s, v)
+	sort.Float64s(s)
+	return s[len(s)/2]
+}
+
+// RatioSample is the coordinator mirror configuration at one point in time.
+type RatioSample struct {
+	Sec     float64 `json:"sec"`
+	Enabled bool    `json:"enabled"`
+	Ratio   float64 `json:"ratio"`
+	Active  string  `json:"activeInstanceId"`
+	Target  string  `json:"targetInstanceId"`
+}
+
 // RouteResult is the outcome of one route scenario run (route-p or route-c).
 type RouteResult struct {
-	Scenario           string         `json:"scenario"`
-	Route              string         `json:"route"`
-	Clients            int            `json:"clients"`
-	SessionID          string         `json:"sessionId"`
-	TReadyMs           int64          `json:"tReadyMs"`
-	LoadgenDurationMs  int64          `json:"loadgenDurationMs"`
-	RequestsOK         int64          `json:"requestsOk"`
-	RequestsFailed     int64          `json:"requestsFailed"`
-	ErrorShare         float64        `json:"errorShare"`
-	P50Ns              int64          `json:"p50Ns"`
-	P95Ns              int64          `json:"p95Ns"`
-	P99Ns              int64          `json:"p99Ns"`
-	ShadowCountAtProbe int64          `json:"shadowCountAtProbe"`
-	ShadowExpected     float64        `json:"shadowExpected"`
-	ShadowFidelity     float64        `json:"shadowFidelity"`
-	TFirstNs           int64          `json:"tFirstNs"`
-	Series             []probe.Sample `json:"series,omitempty"`
+	Scenario           string                  `json:"scenario"`
+	Route              string                  `json:"route"`
+	MirrorRatio        float64                 `json:"mirrorRatio"`
+	Clients            int                     `json:"clients"`
+	SessionID          string                  `json:"sessionId"`
+	TReadyMs           int64                   `json:"tReadyMs"`
+	LoadgenDurationMs  int64                   `json:"loadgenDurationMs"`
+	MeasurementSec     float64                 `json:"measurementSec"`
+	RequestsStarted    int64                   `json:"requestsStarted"`
+	OfferedRPS         float64                 `json:"offeredRps"`
+	DrainCompleted     int64                   `json:"drainCompleted"`
+	Valid              bool                    `json:"valid"`
+	ValidationIssues   []string                `json:"validationIssues,omitempty"`
+	Warnings           []string                `json:"warnings,omitempty"`
+	RequestsOK         int64                   `json:"requestsOk"`
+	RequestsFailed     int64                   `json:"requestsFailed"`
+	ErrorShare         float64                 `json:"errorShare"`
+	P50Ns              int64                   `json:"p50Ns"`
+	P95Ns              int64                   `json:"p95Ns"`
+	P99Ns              int64                   `json:"p99Ns"`
+	ShadowCountAtProbe int64                   `json:"shadowCountAtProbe"`
+	ShadowExpected     float64                 `json:"shadowExpected"`
+	ShadowFidelity     float64                 `json:"shadowFidelity"`
+	ShadowSent         int64                   `json:"shadowSent"`
+	ShadowErrors       int64                   `json:"shadowErrors"`
+	ShadowDropped      int64                   `json:"shadowDropped"`
+	ServerP50Ns        int64                   `json:"serverP50Ns"`
+	ServerP95Ns        int64                   `json:"serverP95Ns"`
+	ServerP99Ns        int64                   `json:"serverP99Ns"`
+	TFirstNs           int64                   `json:"tFirstNs"`
+	Series             []probe.Sample          `json:"series,omitempty"`
+	Timeline           []routes.TimelineBucket `json:"timeline,omitempty"`
+	Phases             []routes.PhaseResult    `json:"phases,omitempty"`
+	RatioTimeline      []RatioSample           `json:"ratioTimeline,omitempty"`
+	ErrorBreakdown     map[string]int64        `json:"errorBreakdown,omitempty"`
+	ErrorExamples      map[string]string       `json:"errorExamples,omitempty"`
+	ResourceStats      []ContainerStat         `json:"resourceStats,omitempty"`
+	BenchCPU           []BenchCPUStat          `json:"benchCpu,omitempty"`
+	BenchRuntime       []BenchRuntimeStat      `json:"benchRuntime,omitempty"`
 }
 
 // FailureResult is the outcome of one failure scenario (fail-*).
@@ -71,7 +228,9 @@ func RunRouteScenario(ctx context.Context, m profile.Manifest, route string) (Ro
 		return res, err
 	}
 
-	execs, closers, err := buildExecutors(ctx, m, route)
+	rec := routes.NewRecorder()
+
+	attacks, closers, err := buildAttacks(ctx, m, route, rec)
 	if err != nil {
 		return res, err
 	}
@@ -87,14 +246,30 @@ func RunRouteScenario(ctx context.Context, m profile.Manifest, route string) (Ro
 	}
 	res.SessionID = sid
 	sessionStart := time.Now()
+
+	var statMu sync.Mutex
+	statCtx, stopStats := context.WithCancel(ctx)
+	defer stopStats()
+	var statWG sync.WaitGroup
+	statWG.Add(3)
+	go func() {
+		defer statWG.Done()
+		sampleContainers(statCtx, sessionStart, &res.ResourceStats, &statMu)
+	}()
+	go func() {
+		defer statWG.Done()
+		sampleSelfCPU(statCtx, &res.BenchCPU, &res.BenchRuntime, &statMu)
+	}()
+	go func() {
+		defer statWG.Done()
+		sampleMirrorConfig(statCtx, m.CoordURL, sessionStart, &res.RatioTimeline, &statMu)
+	}()
 	log.Printf("[%s] session %s started; clients=%d rps=%d", res.Scenario, sid, m.Clients, m.RPS)
 
-	rec := routes.NewRecorder()
-	path := fmt.Sprintf("/work?seed=%d&samples=%d", m.Seed, m.Samples)
 	loadCtx, cancel := context.WithTimeout(ctx, time.Duration(m.TotalLoadSec()+90)*time.Second)
 	done := make(chan struct{})
 	go func() {
-		routes.RunWorkers(loadCtx, execs, path, m.RPS, rec)
+		routes.RunVegeta(loadCtx, attacks)
 		close(done)
 	}()
 
@@ -106,9 +281,24 @@ func RunRouteScenario(ctx context.Context, m profile.Manifest, route string) (Ro
 	res.TReadyMs = time.Since(sessionStart).Milliseconds()
 	log.Printf("[%s] session %s holding at %dms", res.Scenario, sid, res.TReadyMs)
 
+	readyAt := sessionStart.Add(time.Duration(res.TReadyMs) * time.Millisecond)
+	windowEnd := readyAt
+	if m.FixedWindowSec > 0 {
+		windowEnd = sessionStart.Add(time.Duration(m.FixedWindowSec) * time.Second)
+		log.Printf("[%s] fixed window: holding load until %ds", res.Scenario, m.FixedWindowSec)
+		if !sleepUntil(ctx, windowEnd) {
+			cancel()
+			<-done
+			return res, ctx.Err()
+		}
+	}
+
 	cancel()
 	<-done
+	stopStats()
+	statWG.Wait()
 	res.LoadgenDurationMs = time.Since(sessionStart).Milliseconds()
+	collectShadowMetrics(attacks, &res)
 
 	if err := coord.CompleteSession(m.CoordURL, sid); err != nil {
 		return res, err
@@ -118,19 +308,51 @@ func RunRouteScenario(ctx context.Context, m profile.Manifest, route string) (Ro
 	}
 	m.PostLoadSettle()
 
-	res.RequestsOK, res.RequestsFailed = rec.Totals()
-	total := res.RequestsOK + res.RequestsFailed
-	if total > 0 {
-		res.ErrorShare = float64(res.RequestsFailed) / float64(total)
+	measurement := rec.Phase("measurement", sessionStart, windowEnd, sessionStart)
+	res.MeasurementSec = windowEnd.Sub(sessionStart).Seconds()
+	res.RequestsStarted = measurement.RequestsStarted
+	res.RequestsOK = measurement.RequestsOK
+	res.RequestsFailed = measurement.RequestsFailed
+	res.ErrorShare = measurement.ErrorShare
+	res.P50Ns, res.P95Ns, res.P99Ns = measurement.P50Ns, measurement.P95Ns, measurement.P99Ns
+	res.ServerP50Ns, res.ServerP95Ns, res.ServerP99Ns = measurement.ServerP50Ns, measurement.ServerP95Ns, measurement.ServerP99Ns
+	res.ErrorBreakdown = measurement.ErrorBreakdown
+	res.ErrorExamples = rec.ErrorExamples()
+	res.DrainCompleted = rec.DrainCompleted(windowEnd)
+	res.Timeline = rec.Timeline(sessionStart)
+	if res.MeasurementSec > 0 {
+		res.OfferedRPS = float64(res.RequestsStarted) / res.MeasurementSec
 	}
-	res.P50Ns, res.P95Ns, res.P99Ns = rec.Percentiles()
+	if readyAt.After(sessionStart) && windowEnd.After(readyAt) {
+		res.Phases = []routes.PhaseResult{
+			rec.Phase("warmup", sessionStart, readyAt, sessionStart),
+			rec.Phase("hold", readyAt, windowEnd, sessionStart),
+		}
+	} else {
+		res.Phases = []routes.PhaseResult{measurement}
+	}
+	res.Valid = true
+	if res.RequestsStarted == 0 {
+		res.Valid = false
+		res.ValidationIssues = append(res.ValidationIssues, "no_requests_started")
+	}
+	if res.ErrorBreakdown["no_active"] > 0 {
+		res.Valid = false
+		res.ValidationIssues = append(res.ValidationIssues, "client_topology_lost")
+	}
+	if res.OfferedRPS < 0.95*float64(m.RPS) {
+		res.Warnings = append(res.Warnings, "offered_rps_below_95_percent")
+	}
+	if res.DrainCompleted > 0 {
+		res.Warnings = append(res.Warnings, "requests_completed_after_window")
+	}
 
 	snap, err := FetchState(m.WarmupURL)
 	if err != nil {
 		return res, err
 	}
 	res.ShadowCountAtProbe = snap.Warmkit.ShadowCount
-	res.ShadowExpected = expectedShadows(m.RampSteps, m.RampIntervalSec, m.RPS, float64(res.LoadgenDurationMs)/1000)
+	res.ShadowExpected = expectedShadows(m, res.MeasurementSec, float64(res.TReadyMs)/1000)
 	if res.ShadowExpected > 0 {
 		res.ShadowFidelity = float64(res.ShadowCountAtProbe) / res.ShadowExpected
 	}
@@ -147,20 +369,37 @@ func RunRouteScenario(ctx context.Context, m profile.Manifest, route string) (Ro
 	return res, nil
 }
 
-func buildExecutors(ctx context.Context, m profile.Manifest, route string) ([]routes.Executor, []func(), error) {
-	switch route {
-	case "p":
-		execs := make([]routes.Executor, 0, m.Clients)
-		for i := 0; i < m.Clients; i++ {
-			execs = append(execs, routes.NewProxyExecutor(m.ProxyURL))
+func collectShadowMetrics(attacks []*routes.Attack, res *RouteResult) {
+	for _, attack := range attacks {
+		if attack.ShadowMetrics == nil {
+			continue
 		}
-		return execs, nil, nil
+		snapshot := attack.ShadowMetrics()
+		res.ShadowSent += snapshot.Sent
+		res.ShadowErrors += snapshot.Errors
+		res.ShadowDropped += snapshot.Dropped
+	}
+	if res.ShadowErrors > 0 {
+		res.Warnings = append(res.Warnings, "shadow_request_errors")
+	}
+	if res.ShadowDropped > 0 {
+		res.Warnings = append(res.Warnings, "shadow_requests_dropped")
+	}
+}
+
+func buildAttacks(ctx context.Context, m profile.Manifest, route string, rec *routes.Recorder) ([]*routes.Attack, []func(), error) {
+	path := fmt.Sprintf("/work?seed=%d&samples=%d", m.Seed, m.Samples)
+	switch route {
+	case "d":
+		return routes.DirectAttacks(m.ActiveURL, path, m.Clients, m.RPS, m.RequestTimeout(), m.MaxWorkersPerClient, rec), nil, nil
+	case "p":
+		return routes.ProxyAttacks(m.ProxyURL, path, m.Clients, m.RPS, m.RequestTimeout(), m.MaxWorkersPerClient, rec), nil, nil
 	case "c":
-		execs, closers, err := routes.BuildClientExecutors(ctx, m.ZKEndpoints, m.ServiceName, m.Clients, resolveFromManifest(m))
+		attacks, closers, err := routes.ClientAttacks(ctx, m.ZKEndpoints, m.ServiceName, path, m.Clients, m.RPS, m.RequestTimeout(), m.MaxWorkersPerClient, m.ShadowMaxInFlight, resolveFromManifest(m), rec)
 		if err != nil {
 			return nil, nil, err
 		}
-		return execs, closers, nil
+		return attacks, closers, nil
 	default:
 		return nil, nil, fmt.Errorf("unknown route %q", route)
 	}
@@ -192,11 +431,19 @@ func hostOf(raw string) string {
 	return u.Host
 }
 
-// expectedShadows integrates the coordinator ramp: each step lasts intervalSec,
-// the last step holds until elapsed.
-func expectedShadows(steps string, intervalSec, rps int, elapsedSec float64) float64 {
-	parts := strings.Split(steps, ",")
-	ratios := make([]float64, 0, len(parts))
+// expectedShadows integrates the coordinator ramp over the load duration.
+// The coordinator ramps by schedule until the instance is ready (tReadySec),
+// then holds ratio 1.0 until the session is completed; the ramp shape follows
+// the configured mode: steps, fixed, or linear.
+func expectedShadows(m profile.Manifest, elapsedSec, tReadySec float64) float64 {
+	parts := strings.Split(m.RampSteps, ",")
+	stepsCount := len(parts)
+	interval := float64(m.RampIntervalSec)
+	rps := float64(m.RPS)
+	if stepsCount == 0 || interval <= 0 || rps <= 0 {
+		return 0
+	}
+	ratios := make([]float64, 0, stepsCount)
 	for _, p := range parts {
 		v, err := strconv.ParseFloat(strings.TrimSpace(p), 64)
 		if err != nil {
@@ -204,25 +451,38 @@ func expectedShadows(steps string, intervalSec, rps int, elapsedSec float64) flo
 		}
 		ratios = append(ratios, v)
 	}
-	if len(ratios) == 0 || intervalSec <= 0 || rps <= 0 {
-		return 0
+	ratioAt := func(i int) float64 {
+		switch m.RampMode {
+		case "fixed":
+			return m.RampFixed
+		case "linear":
+			return m.RampLinearTarget * float64(i+1) / float64(stepsCount)
+		default:
+			return ratios[i]
+		}
 	}
-	interval := float64(intervalSec)
+
+	rampTime := tReadySec
+	if rampTime > elapsedSec {
+		rampTime = elapsedSec
+	}
+	if maxRamp := float64(stepsCount) * interval; rampTime > maxRamp {
+		rampTime = maxRamp
+	}
 	var expected float64
-	t := elapsedSec
-	for _, r := range ratios {
-		if t <= 0 {
+	for i := 0; i < stepsCount; i++ {
+		d := interval
+		if rampTime < d {
+			d = rampTime
+		}
+		if d <= 0 {
 			break
 		}
-		d := interval
-		if t < d {
-			d = t
-		}
-		expected += float64(rps) * r * d
-		t -= interval
+		expected += rps * ratioAt(i) * d
+		rampTime -= interval
 	}
-	if t > 0 {
-		expected += float64(rps) * ratios[len(ratios)-1] * t
+	if hold := elapsedSec - tReadySec; hold > 0 {
+		expected += rps * hold
 	}
 	return expected
 }
@@ -241,7 +501,8 @@ func RunFailureScenario(ctx context.Context, m profile.Manifest, scenario string
 		res.PauseSec = m.ZKPauseSec
 	}
 
-	execs, closers, err := buildExecutors(ctx, m, route)
+	rec := routes.NewRecorder()
+	attacks, closers, err := buildAttacks(ctx, m, route, rec)
 	if err != nil {
 		return res, err
 	}
@@ -251,8 +512,6 @@ func RunFailureScenario(ctx context.Context, m profile.Manifest, scenario string
 		}
 	}()
 
-	rec := routes.NewRecorder()
-	path := fmt.Sprintf("/work?seed=%d&samples=%d", m.Seed, m.Samples)
 	loadStart := time.Now()
 
 	failAt := loadStart.Add(10 * time.Second)
@@ -264,38 +523,24 @@ func RunFailureScenario(ctx context.Context, m profile.Manifest, scenario string
 
 	loadCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
-	victimCtx, victimCancel := context.WithCancel(ctx)
 	go func() {
-		if scenario == "fail-client" && len(execs) > 1 {
-			survivors := execs[:len(execs)-1]
-			victim := execs[len(execs)-1:]
-			var wg sync.WaitGroup
-			wg.Add(2)
-			go func() {
-				defer wg.Done()
-				routes.RunWorkers(loadCtx, survivors, path, m.RPS*(len(execs)-1)/len(execs), rec)
-			}()
-			go func() {
-				defer wg.Done()
-				routes.RunWorkers(victimCtx, victim, path, m.RPS/len(execs), rec)
-			}()
-			wg.Wait()
-		} else {
-			routes.RunWorkers(loadCtx, execs, path, m.RPS, rec)
-		}
+		routes.RunVegeta(loadCtx, attacks)
 		close(done)
 	}()
 
+	var victim *routes.Attack
+	if strings.HasPrefix(scenario, "fail-client") && len(attacks) > 1 {
+		victim = attacks[len(attacks)-1]
+	}
+
 	if !sleepUntil(ctx, failAt) {
 		cancel()
-		victimCancel()
 		<-done
 		return res, ctx.Err()
 	}
-	injectErr := injectFault(scenario, m, victimCancel)
+	injectErr := injectFault(scenario, m, victim)
 	if injectErr != nil {
 		cancel()
-		victimCancel()
 		<-done
 		return res, injectErr
 	}
@@ -303,7 +548,6 @@ func RunFailureScenario(ctx context.Context, m profile.Manifest, scenario string
 
 	if !sleepUntil(ctx, recoverAt) {
 		cancel()
-		victimCancel()
 		<-done
 		return res, ctx.Err()
 	}
@@ -313,7 +557,6 @@ func RunFailureScenario(ctx context.Context, m profile.Manifest, scenario string
 
 	sleepUntil(ctx, endAt)
 	cancel()
-	victimCancel()
 	<-done
 	res.LoadgenDurationMs = time.Since(loadStart).Milliseconds()
 
@@ -350,12 +593,14 @@ func failureRoute(scenario string) (string, error) {
 }
 
 // injectFault applies the failure: stop proxy, stop one client, or pause ZooKeeper.
-func injectFault(scenario string, m profile.Manifest, victimCancel context.CancelFunc) error {
+func injectFault(scenario string, m profile.Manifest, victim *routes.Attack) error {
 	switch scenario {
 	case "fail-proxy":
 		return docker("stop", m.ProxyContainer)
 	case "fail-client-p", "fail-client-c":
-		victimCancel()
+		if victim != nil {
+			victim.Stop()
+		}
 		return nil
 	case "fail-zk-p", "fail-zk-c":
 		return docker("pause", m.ZKContainer)
@@ -412,5 +657,155 @@ func sleepUntil(ctx context.Context, t time.Time) bool {
 		return true
 	case <-ctx.Done():
 		return false
+	}
+}
+
+func sampleMirrorConfig(ctx context.Context, coordURL string, start time.Time, out *[]RatioSample, mu *sync.Mutex) {
+	tick := time.NewTicker(500 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		cfg, err := coord.CurrentMirror(coordURL)
+		if err == nil {
+			mu.Lock()
+			*out = append(*out, RatioSample{
+				Sec: time.Since(start).Seconds(), Enabled: cfg.Enabled, Ratio: cfg.Ratio,
+				Active: cfg.ActiveInstanceID, Target: cfg.TargetInstanceID,
+			})
+			mu.Unlock()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// ContainerStat is one docker stats sample of a stand container.
+type ContainerStat struct {
+	Sec        float64 `json:"sec"`
+	Name       string  `json:"name"`
+	CPUPercent float64 `json:"cpuPercent"`
+	MemMiB     float64 `json:"memMiB"`
+}
+
+// sampleContainers records docker stats for the stand containers every second
+// until ctx ends. Sampling errors are skipped silently (metrics best-effort).
+func sampleContainers(ctx context.Context, start time.Time, out *[]ContainerStat, mu *sync.Mutex) {
+	names := os.Getenv("DWSS_BENCH_STAT_CONTAINERS")
+	if names == "" {
+		names = "deploy-loaded-service-active-1,deploy-loaded-service-warmup-1,deploy-mirror-proxy-1"
+	}
+	containers := strings.Split(names, ",")
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		args := append([]string{"stats", "--no-stream", "--format", "{{json .}}"}, containers...)
+		cmd := exec.Command("docker", args...)
+		raw, err := cmd.Output()
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+			var row struct {
+				Name     string `json:"Name"`
+				CPUPerc  string `json:"CPUPerc"`
+				MemUsage string `json:"MemUsage"`
+			}
+			if json.Unmarshal([]byte(line), &row) != nil {
+				continue
+			}
+			cpu, _ := strconv.ParseFloat(strings.TrimSuffix(row.CPUPerc, "%"), 64)
+			memParts := strings.Fields(row.MemUsage)
+			var mem float64
+			if len(memParts) > 0 {
+				mem, _ = strconv.ParseFloat(strings.TrimSuffix(memParts[0], "MiB"), 64)
+			}
+			mu.Lock()
+			*out = append(*out, ContainerStat{
+				Sec:        time.Since(start).Seconds(),
+				Name:       row.Name,
+				CPUPercent: cpu,
+				MemMiB:     mem,
+			})
+			mu.Unlock()
+		}
+	}
+}
+
+// BenchCPUStat is one sample of bench CPU usage normalized by real elapsed time.
+type BenchCPUStat struct {
+	Sec             float64 `json:"sec"`
+	ElapsedSec      float64 `json:"elapsedSec"`
+	CPUSecondsDelta float64 `json:"cpuSecondsDelta"`
+	Cores           float64 `json:"cores"`
+}
+
+// BenchRuntimeStat records Go runtime pressure alongside process CPU usage.
+type BenchRuntimeStat struct {
+	Sec            float64 `json:"sec"`
+	Goroutines     int     `json:"goroutines"`
+	HeapAllocMiB   float64 `json:"heapAllocMiB"`
+	NumGC          uint32  `json:"numGc"`
+	GCPauseTotalMs float64 `json:"gcPauseTotalMs"`
+}
+
+// sampleSelfCPU records process CPU and Go runtime metrics until ctx ends.
+func sampleSelfCPU(ctx context.Context, out *[]BenchCPUStat, runtimeOut *[]BenchRuntimeStat, mu *sync.Mutex) {
+	pid := os.Getpid()
+	start := time.Now()
+	var lastCPU float64
+	var lastSample time.Time
+	initialized := false
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		cmd := exec.Command("powershell", "-NoProfile", "-Command",
+			fmt.Sprintf("(Get-Process -Id %d).CPU", pid))
+		raw, err := cmd.Output()
+		if err != nil {
+			continue
+		}
+		total, err := strconv.ParseFloat(strings.TrimSpace(string(raw)), 64)
+		if err != nil {
+			continue
+		}
+		now := time.Now()
+		if !initialized {
+			initialized = true
+			lastCPU = total
+			lastSample = now
+			continue
+		}
+		elapsed := now.Sub(lastSample).Seconds()
+		if elapsed <= 0 {
+			continue
+		}
+		cpuDelta := total - lastCPU
+		lastCPU = total
+		lastSample = now
+		var mem runtime.MemStats
+		runtime.ReadMemStats(&mem)
+		mu.Lock()
+		*out = append(*out, BenchCPUStat{
+			Sec: now.Sub(start).Seconds(), ElapsedSec: elapsed,
+			CPUSecondsDelta: cpuDelta, Cores: cpuDelta / elapsed,
+		})
+		*runtimeOut = append(*runtimeOut, BenchRuntimeStat{
+			Sec: now.Sub(start).Seconds(), Goroutines: runtime.NumGoroutine(),
+			HeapAllocMiB: float64(mem.HeapAlloc) / (1024 * 1024), NumGC: mem.NumGC,
+			GCPauseTotalMs: float64(mem.PauseTotalNs) / 1e6,
+		})
+		mu.Unlock()
 	}
 }

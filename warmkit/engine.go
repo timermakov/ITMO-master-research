@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/go-zookeeper/zk"
 )
 
 // Config holds warmkit engine settings (from env via caller).
@@ -97,7 +99,50 @@ func (e *engine) Start(ctx context.Context) error {
 	e.wg.Add(1)
 	go e.runMirrorWatch(runCtx)
 
+	if zr, ok := e.reg.(*ZKRegistry); ok {
+		e.wg.Add(1)
+		go e.runSessionGuard(runCtx, zr)
+	}
+
 	return nil
+}
+
+// runSessionGuard re-registers the instance when its ZooKeeper session expires:
+// the ephemeral node dies with the old session, so without re-registration the
+// registry loses the instance until a process restart.
+func (e *engine) runSessionGuard(ctx context.Context, zr *ZKRegistry) {
+	defer e.wg.Done()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, ok := <-zr.WatchSession():
+			if !ok {
+				return
+			}
+			if ev.State != zk.StateExpired {
+				continue
+			}
+			e.log.Warn("zk session expired, re-registering instance")
+			rec := InstanceRecord{
+				Addr:      e.cfg.ListenAddr,
+				State:     e.fsm.State(),
+				Role:      e.cfg.Role,
+				StartedAt: time.Now().UnixMilli(),
+			}
+			for {
+				if err := zr.RegisterInstance(ctx, e.cfg.ServiceName, e.cfg.InstanceID, rec); err == nil {
+					e.log.Info("instance re-registered after zk session expiry")
+					break
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(time.Second):
+				}
+			}
+		}
+	}
 }
 
 func (e *engine) runMirrorWatch(ctx context.Context) {

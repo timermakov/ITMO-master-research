@@ -670,10 +670,6 @@ func overheadObserved(r Result) float64 {
 	return r.Summary.P95
 }
 
-func h4Observed(r Result) float64 {
-	return overheadObserved(r)
-}
-
 // EvaluateHypotheses compares scenario medians for H1/H2/H3 notes.
 func EvaluateHypotheses(s0, sRef, sDw Result) map[string]string {
 	notes := map[string]string{}

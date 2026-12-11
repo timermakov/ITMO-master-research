@@ -28,5 +28,4 @@ figures_tmp/
 .DS_Store
 .profiler-tools/
 
-# Рабочие заметки НИР 3 (md-документация не попадает в git)
 nir3-notes/

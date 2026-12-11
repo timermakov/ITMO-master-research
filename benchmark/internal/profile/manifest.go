@@ -16,7 +16,7 @@ import (
 	"github.com/itmo-vkr/dwss/warmkit"
 )
 
-const ProtocolVersion = "3"
+const ProtocolVersion = "4"
 
 const minRuns = 5
 
@@ -41,43 +41,53 @@ type RunMeta struct {
 // Manifest holds experiment environment metadata.
 type Manifest struct {
 	RunMeta
-	Seed             int64                   `json:"seed"`
-	Samples          int                     `json:"samples"`
-	Runs             int                     `json:"runs"`
-	MaxRuns          int                     `json:"maxRuns"`
-	ProfileOnHighCV  bool                    `json:"profileOnHighCv"`
-	Profile          warmkit.WorkloadProfile `json:"profile"`
-	ProxyURL         string                  `json:"proxyUrl"`
-	WarmupURL        string                  `json:"warmupUrl"`
-	CoordURL         string                  `json:"coordUrl"`
-	ActiveURL        string                  `json:"activeUrl"`
-	RPS              int                     `json:"rps"`
-	RampUpSec        int                     `json:"rampUpSec"`
-	SteadySec        int                     `json:"steadySec"`
-	RampDownSec      int                     `json:"rampDownSec"`
-	H4SteadySec      int                     `json:"h4SteadySec"`
-	H4Runs           int                     `json:"h4Runs"`
-	H4MaxRuns        int                     `json:"h4MaxRuns"`
-	CVThreshold      float64                 `json:"cvThreshold"`
-	CVThresholdS0    float64                 `json:"cvThresholdS0"`
-	CVThresholdSRef  float64                 `json:"cvThresholdSRef"`
-	CVThresholdSDw   float64                 `json:"cvThresholdSDw"`
-	CooldownMs       int                     `json:"cooldownMs"`
-	PostLoadSettleMs int                     `json:"postLoadSettleMs"`
-	ProbeRequests    int                     `json:"probeRequests"`
-	Clients          int                     `json:"clients"`
-	ZKEndpoints      []string                `json:"zkEndpoints,omitempty"`
-	ServiceName      string                  `json:"serviceName,omitempty"`
-	RampSteps        string                  `json:"coordRampSteps,omitempty"`
-	RampIntervalSec  int                     `json:"coordRampIntervalSec,omitempty"`
-	ProxyContainer   string                  `json:"proxyContainer,omitempty"`
-	ZKContainer      string                  `json:"zkContainer,omitempty"`
-	ZKPauseSec       int                     `json:"zkPauseSec,omitempty"`
-	EnvProfileName   string                  `json:"envProfileName,omitempty"`
-	TargetInst       string                  `json:"targetInstanceId"`
-	ActiveInst       string                  `json:"activeInstanceId"`
-	ReadyAfter       int                     `json:"readyAfter"`
-	ReadyAfterActual int                     `json:"readyAfterActual,omitempty"`
+	Seed                int64                   `json:"seed"`
+	Samples             int                     `json:"samples"`
+	Runs                int                     `json:"runs"`
+	MaxRuns             int                     `json:"maxRuns"`
+	ProfileOnHighCV     bool                    `json:"profileOnHighCv"`
+	Profile             warmkit.WorkloadProfile `json:"profile"`
+	ProxyURL            string                  `json:"proxyUrl"`
+	WarmupURL           string                  `json:"warmupUrl"`
+	CoordURL            string                  `json:"coordUrl"`
+	ActiveURL           string                  `json:"activeUrl"`
+	RPS                 int                     `json:"rps"`
+	RampUpSec           int                     `json:"rampUpSec"`
+	SteadySec           int                     `json:"steadySec"`
+	RampDownSec         int                     `json:"rampDownSec"`
+	H4SteadySec         int                     `json:"h4SteadySec"`
+	H4Runs              int                     `json:"h4Runs"`
+	H4MaxRuns           int                     `json:"h4MaxRuns"`
+	CVThreshold         float64                 `json:"cvThreshold"`
+	CVThresholdS0       float64                 `json:"cvThresholdS0"`
+	CVThresholdSRef     float64                 `json:"cvThresholdSRef"`
+	CVThresholdSDw      float64                 `json:"cvThresholdSDw"`
+	CooldownMs          int                     `json:"cooldownMs"`
+	PostLoadSettleMs    int                     `json:"postLoadSettleMs"`
+	ProbeRequests       int                     `json:"probeRequests"`
+	Clients             int                     `json:"clients"`
+	RequestTimeoutMs    int                     `json:"requestTimeoutMs"`
+	ShadowMaxInFlight   int                     `json:"shadowMaxInFlight"`
+	MaxWorkersPerClient int                     `json:"maxWorkersPerClient"`
+	ZKEndpoints         []string                `json:"zkEndpoints,omitempty"`
+	ServiceName         string                  `json:"serviceName,omitempty"`
+	RampSteps           string                  `json:"coordRampSteps,omitempty"`
+	RampIntervalSec     int                     `json:"coordRampIntervalSec,omitempty"`
+	ProxyContainer      string                  `json:"proxyContainer,omitempty"`
+	ZKContainer         string                  `json:"zkContainer,omitempty"`
+	ZKPauseSec          int                     `json:"zkPauseSec,omitempty"`
+	RouteReps           int                     `json:"routeReps,omitempty"`
+	RampMode            string                  `json:"coordRampMode,omitempty"`
+	RampFixed           float64                 `json:"coordRampFixed,omitempty"`
+	RampLinearTarget    float64                 `json:"coordRampLinearTarget,omitempty"`
+	FixedWindowSec      int                     `json:"fixedWindowSec,omitempty"`
+	StabilizeSec        int                     `json:"stabilizeSec"`
+	RouteRatio          float64                 `json:"routeRatio"`
+	EnvProfileName      string                  `json:"envProfileName,omitempty"`
+	TargetInst          string                  `json:"targetInstanceId"`
+	ActiveInst          string                  `json:"activeInstanceId"`
+	ReadyAfter          int                     `json:"readyAfter"`
+	ReadyAfterActual    int                     `json:"readyAfterActual,omitempty"`
 }
 
 // LoadFromEnv builds manifest using required env vars.
@@ -185,6 +195,24 @@ func LoadFromEnv() (Manifest, error) {
 	if m.Clients < 1 || m.Clients > 64 {
 		return m, fmt.Errorf("DWSS_BENCH_CLIENTS must be in [1, 64]")
 	}
+	if m.RequestTimeoutMs, err = envcfg.OptionalInt("DWSS_BENCH_REQUEST_TIMEOUT_MS", 10000); err != nil {
+		return m, err
+	}
+	if m.RequestTimeoutMs < 1 {
+		return m, fmt.Errorf("DWSS_BENCH_REQUEST_TIMEOUT_MS must be >= 1")
+	}
+	if m.ShadowMaxInFlight, err = envcfg.OptionalInt("DWSS_BENCH_SHADOW_MAX_IN_FLIGHT", 64); err != nil {
+		return m, err
+	}
+	if m.ShadowMaxInFlight < 1 {
+		return m, fmt.Errorf("DWSS_BENCH_SHADOW_MAX_IN_FLIGHT must be >= 1")
+	}
+	if m.MaxWorkersPerClient, err = envcfg.OptionalInt("DWSS_BENCH_MAX_WORKERS_PER_CLIENT", 64); err != nil {
+		return m, err
+	}
+	if m.MaxWorkersPerClient < 1 {
+		return m, fmt.Errorf("DWSS_BENCH_MAX_WORKERS_PER_CLIENT must be >= 1")
+	}
 	zkEndpoints, err := optionalString("DWSS_BENCH_ZK_ENDPOINTS", "127.0.0.1:2181")
 	if err != nil {
 		return m, err
@@ -207,6 +235,39 @@ func LoadFromEnv() (Manifest, error) {
 	}
 	if m.ZKPauseSec, err = envcfg.OptionalInt("DWSS_BENCH_ZK_PAUSE_SEC", 5); err != nil {
 		return m, err
+	}
+	if m.RouteReps, err = envcfg.OptionalInt("DWSS_BENCH_ROUTE_REPS", 3); err != nil {
+		return m, err
+	}
+	if m.RouteReps < 1 {
+		return m, fmt.Errorf("DWSS_BENCH_ROUTE_REPS must be >= 1")
+	}
+	if m.RampMode, err = envcfg.OptionalString("DWSS_BENCH_COORD_RAMP_MODE", "steps"); err != nil {
+		return m, err
+	}
+	if m.RampFixed, err = envcfg.OptionalFloat("DWSS_BENCH_COORD_RAMP_FIXED", 1.0); err != nil {
+		return m, err
+	}
+	if m.RampLinearTarget, err = envcfg.OptionalFloat("DWSS_BENCH_COORD_RAMP_LINEAR_TARGET", 1.0); err != nil {
+		return m, err
+	}
+	if m.FixedWindowSec, err = envcfg.OptionalInt("DWSS_BENCH_FIXED_WINDOW_SEC", 0); err != nil {
+		return m, err
+	}
+	if m.FixedWindowSec < 0 {
+		return m, fmt.Errorf("DWSS_BENCH_FIXED_WINDOW_SEC must be >= 0")
+	}
+	if m.StabilizeSec, err = envcfg.OptionalInt("DWSS_BENCH_STABILIZE_SEC", 10); err != nil {
+		return m, err
+	}
+	if m.StabilizeSec < 0 {
+		return m, fmt.Errorf("DWSS_BENCH_STABILIZE_SEC must be >= 0")
+	}
+	if m.RouteRatio, err = envcfg.OptionalFloat("DWSS_BENCH_ROUTE_RATIO", 0); err != nil {
+		return m, err
+	}
+	if m.RouteRatio < 0 || m.RouteRatio > 1 {
+		return m, fmt.Errorf("DWSS_BENCH_ROUTE_RATIO must be in [0, 1]")
 	}
 	if m.PostLoadSettleMs, err = envcfg.OptionalInt("DWSS_BENCH_POST_LOAD_SETTLE_MS", 3000); err != nil {
 		return m, err
@@ -369,6 +430,11 @@ func (m Manifest) CVThresholdForScenario(scenario string) float64 {
 	default:
 		return m.CVThreshold
 	}
+}
+
+// RequestTimeout returns the common primary-request timeout for both routes.
+func (m Manifest) RequestTimeout() time.Duration {
+	return time.Duration(m.RequestTimeoutMs) * time.Millisecond
 }
 
 // PostLoadSettle sleeps after s-dw loadgen before T_first probe.

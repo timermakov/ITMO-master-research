@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -186,6 +187,99 @@ func TestFailoverToSecondInstance(t *testing.T) {
 	}
 }
 
+func TestWaitReadyRequiresInitialSnapshots(t *testing.T) {
+	src := newFakeSource()
+	c := newTestClient(t, src, Config{})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := c.WaitReady(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WaitReady before snapshots: %v", err)
+	}
+
+	src.instCh <- map[string]warmkit.InstanceRecord{}
+	src.mirrorCh <- warmkit.MirrorConfig{}
+	if err := c.WaitReady(context.Background()); err != nil {
+		t.Fatalf("WaitReady after snapshots: %v", err)
+	}
+}
+
+func TestShadowConcurrencyLimitDropsExcessCopies(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	warmup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		<-release
+	}))
+	defer warmup.Close()
+	active := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer active.Close()
+
+	src := newFakeSource()
+	c := newTestClient(t, src, Config{ClientID: "limited", ShadowMaxInFlight: 1})
+	src.instCh <- map[string]warmkit.InstanceRecord{
+		"active-1": {Addr: addrOf(active), State: warmkit.StateActive, Role: "active"},
+		"warmup-1": {Addr: addrOf(warmup), State: warmkit.StateWarming, Role: "warmup"},
+	}
+	src.mirrorCh <- warmkit.MirrorConfig{Enabled: true, Ratio: 1, ActiveInstanceID: "active-1", TargetInstanceID: "warmup-1"}
+	if err := c.WaitReady(context.Background()); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+
+	if _, _, err := c.Do(context.Background(), "/work"); err != nil {
+		t.Fatalf("first Do: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first shadow request did not start")
+	}
+	if _, _, err := c.Do(context.Background(), "/work"); err != nil {
+		t.Fatalf("second Do: %v", err)
+	}
+	close(release)
+	c.shadowWG.Wait()
+	snapshot := c.ShadowMetrics()
+	if snapshot.Sent != 1 || snapshot.Dropped != 1 || snapshot.Errors != 0 {
+		t.Fatalf("shadow metrics = %+v", snapshot)
+	}
+
+	rec := httptest.NewRecorder()
+	c.MetricsHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := rec.Body.String()
+	for _, want := range []string{
+		`clientroute_shadow_sent_total{client="limited"} 1`,
+		`clientroute_shadow_dropped_total{client="limited"} 1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("metrics output missing %q:\n%s", want, body)
+		}
+	}
+}
+
+func TestShadowErrorIncludesBadStatus(t *testing.T) {
+	warmup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer warmup.Close()
+	active := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer active.Close()
+
+	src := newFakeSource()
+	c := newTestClient(t, src, Config{})
+	src.instCh <- map[string]warmkit.InstanceRecord{
+		"active-1": {Addr: addrOf(active), State: warmkit.StateActive, Role: "active"},
+		"warmup-1": {Addr: addrOf(warmup), State: warmkit.StateWarming, Role: "warmup"},
+	}
+	src.mirrorCh <- warmkit.MirrorConfig{Enabled: true, Ratio: 1, ActiveInstanceID: "active-1", TargetInstanceID: "warmup-1"}
+	waitFor(t, "mirror sync", func() bool { return c.MirrorConfig().Ratio == 1 })
+
+	if _, _, err := c.Do(context.Background(), "/work"); err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	waitFor(t, "shadow error", func() bool { return c.ShadowMetrics().Errors == 1 })
+}
+
 func TestMetricsHandler(t *testing.T) {
 	active := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	defer active.Close()
@@ -210,6 +304,108 @@ func TestMetricsHandler(t *testing.T) {
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("metrics output missing %q:\n%s", want, body)
+		}
+	}
+}
+
+func TestShadowLimitUnderBurst(t *testing.T) {
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	warmup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		<-release
+	}))
+	defer warmup.Close()
+	active := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer active.Close()
+
+	src := newFakeSource()
+	c := newTestClient(t, src, Config{ShadowMaxInFlight: 2})
+	src.instCh <- map[string]warmkit.InstanceRecord{
+		"active-1": {Addr: addrOf(active), State: warmkit.StateActive, Role: "active"},
+		"warmup-1": {Addr: addrOf(warmup), State: warmkit.StateWarming, Role: "warmup"},
+	}
+	src.mirrorCh <- warmkit.MirrorConfig{Enabled: true, Ratio: 1, ActiveInstanceID: "active-1", TargetInstanceID: "warmup-1"}
+	if err := c.WaitReady(context.Background()); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+
+	baseline := runtime.NumGoroutine()
+	for i := 0; i < 50; i++ {
+		if _, _, err := c.Do(context.Background(), "/work"); err != nil {
+			t.Fatalf("Do %d: %v", i, err)
+		}
+		if i < 2 {
+			select {
+			case <-started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("shadow request did not start")
+			}
+		}
+	}
+	if got := runtime.NumGoroutine(); got > baseline+20 {
+		t.Fatalf("goroutines = %d, baseline = %d, want at most %d", got, baseline, baseline+20)
+	}
+	snapshot := c.ShadowMetrics()
+	if snapshot.Sent != 2 || snapshot.Dropped != 48 {
+		t.Fatalf("shadow metrics = %+v, want sent=2 dropped=48", snapshot)
+	}
+	close(release)
+	c.shadowWG.Wait()
+}
+
+func TestHTTPConnectionPoolSettings(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		cfg  Config
+		want int
+	}{
+		{name: "default", cfg: Config{}, want: 64},
+		{name: "configured", cfg: Config{HTTPMaxConnsPerHost: 7}, want: 7},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c := newTestClient(t, newFakeSource(), test.cfg)
+			transport, ok := c.http.Transport.(*http.Transport)
+			if !ok {
+				t.Fatalf("transport type = %T", c.http.Transport)
+			}
+			if transport.MaxConnsPerHost != test.want || transport.MaxIdleConnsPerHost != test.want {
+				t.Fatalf("per-host limits = %d/%d, want %d", transport.MaxConnsPerHost, transport.MaxIdleConnsPerHost, test.want)
+			}
+			if transport.MaxIdleConns != 2*test.want {
+				t.Fatalf("total idle limit = %d, want %d", transport.MaxIdleConns, 2*test.want)
+			}
+		})
+	}
+}
+
+func TestPrimaryReusesConnection(t *testing.T) {
+	addresses := make(chan string, 3)
+	active := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		addresses <- r.RemoteAddr
+	}))
+	defer active.Close()
+
+	src := newFakeSource()
+	c := newTestClient(t, src, Config{})
+	src.instCh <- map[string]warmkit.InstanceRecord{
+		"active-1": {Addr: addrOf(active), State: warmkit.StateActive, Role: "active"},
+	}
+	src.mirrorCh <- warmkit.MirrorConfig{}
+	if err := c.WaitReady(context.Background()); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+
+	var first string
+	for i := 0; i < 3; i++ {
+		if _, _, err := c.Do(context.Background(), "/work"); err != nil {
+			t.Fatalf("Do %d: %v", i, err)
+		}
+		address := <-addresses
+		if i == 0 {
+			first = address
+		} else if address != first {
+			t.Fatalf("request %d used %s, want reused connection %s", i+1, address, first)
 		}
 	}
 }

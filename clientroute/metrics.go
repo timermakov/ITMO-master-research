@@ -68,23 +68,41 @@ func (h *histogram) Observe(seconds float64) {
 	}
 }
 
+// ShadowMetrics is a point-in-time snapshot of shadow delivery outcomes.
+type ShadowMetrics struct {
+	Sent    int64 `json:"sent"`
+	Errors  int64 `json:"errors"`
+	Dropped int64 `json:"dropped"`
+}
+
+// ShadowMetrics returns shadow delivery counters for this client.
+func (c *Client) ShadowMetrics() ShadowMetrics {
+	return ShadowMetrics{
+		Sent:    atomic.LoadInt64(c.metrics.shadowSent.ptr),
+		Errors:  atomic.LoadInt64(c.metrics.shadowErrors.ptr),
+		Dropped: atomic.LoadInt64(c.metrics.shadowDropped.ptr),
+	}
+}
+
 type metrics struct {
 	clientID string
 
-	requests     *counterVec
-	shadowSent   counter
-	shadowErrors counter
-	latency      *histogram
-	zkConnected  int64
+	requests      *counterVec
+	shadowSent    counter
+	shadowErrors  counter
+	shadowDropped counter
+	latency       *histogram
+	zkConnected   int64
 }
 
 func newMetrics(clientID string) *metrics {
 	return &metrics{
-		clientID:     clientID,
-		requests:     newCounterVec(),
-		shadowSent:   counter{new(int64)},
-		shadowErrors: counter{new(int64)},
-		latency:      &histogram{buckets: make([]int64, len(latencyBuckets))},
+		clientID:      clientID,
+		requests:      newCounterVec(),
+		shadowSent:    counter{new(int64)},
+		shadowErrors:  counter{new(int64)},
+		shadowDropped: counter{new(int64)},
+		latency:       &histogram{buckets: make([]int64, len(latencyBuckets))},
 	}
 }
 
@@ -122,6 +140,10 @@ func (m *metrics) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	b.WriteString("# HELP clientroute_shadow_errors_total Shadow copies that failed.\n")
 	b.WriteString("# TYPE clientroute_shadow_errors_total counter\n")
 	fmt.Fprintf(&b, "clientroute_shadow_errors_total{client=%q} %d\n", m.clientID, atomic.LoadInt64(m.shadowErrors.ptr))
+
+	b.WriteString("# HELP clientroute_shadow_dropped_total Shadow copies dropped at the concurrency limit.\n")
+	b.WriteString("# TYPE clientroute_shadow_dropped_total counter\n")
+	fmt.Fprintf(&b, "clientroute_shadow_dropped_total{client=%q} %d\n", m.clientID, atomic.LoadInt64(m.shadowDropped.ptr))
 
 	b.WriteString("# HELP clientroute_request_duration_seconds Primary request latency.\n")
 	b.WriteString("# TYPE clientroute_request_duration_seconds histogram\n")

@@ -13,10 +13,15 @@ import (
 	"github.com/itmo-vkr/dwss/benchmark/internal/profile"
 	"github.com/itmo-vkr/dwss/benchmark/internal/progress"
 	"github.com/itmo-vkr/dwss/benchmark/internal/report"
+	"github.com/itmo-vkr/dwss/internal/envcfg"
 )
 
 func main() {
-	runtime.GOMAXPROCS(1)
+	gomax := 1
+	if v, err := envcfg.OptionalInt("DWSS_BENCH_GOMAXPROCS", 1); err == nil && v > 0 {
+		gomax = v
+	}
+	runtime.GOMAXPROCS(gomax)
 	if len(os.Args) < 2 {
 		log.Fatal("usage: bench run [--scenarios LIST] [--interleave] | bench run <scenario> | bench report --in <dir>")
 	}
@@ -64,7 +69,7 @@ func runCmd(args []string) {
 	progress.LogPlan(selected, progress.EstimateTotalSec(m, selected))
 
 	ctx := context.Background()
-	results, routeResults, failResults, hypo, err := runScenarios(ctx, m, selected, *interleave)
+	results, routeResults, pairResults, failResults, hypo, err := runScenarios(ctx, m, selected, *interleave)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -82,8 +87,8 @@ func runCmd(args []string) {
 			}
 		}
 	}
-	if len(routeResults) > 0 || len(failResults) > 0 {
-		if err := report.WriteRoutesJSON(*out, m, routeResults, failResults); err != nil {
+	if len(routeResults) > 0 || len(pairResults) > 0 || len(failResults) > 0 {
+		if err := report.WriteRoutesJSON(*out, m, routeResults, pairResults, failResults); err != nil {
 			log.Fatal(err)
 		}
 	}
@@ -126,9 +131,10 @@ func normalizeScenario(name string) string {
 	}
 }
 
-func runScenarios(ctx context.Context, m profile.Manifest, names []string, interleave bool) ([]experiment.Result, []experiment.RouteResult, []experiment.FailureResult, map[string]string, error) {
+func runScenarios(ctx context.Context, m profile.Manifest, names []string, interleave bool) ([]experiment.Result, []experiment.RouteResult, []experiment.RoutePairResult, []experiment.FailureResult, map[string]string, error) {
 	var results []experiment.Result
 	var routeResults []experiment.RouteResult
+	var pairResults []experiment.RoutePairResult
 	var failResults []experiment.FailureResult
 	hypo := map[string]string{}
 
@@ -149,7 +155,7 @@ func runScenarios(ctx context.Context, m profile.Manifest, names []string, inter
 		if len(coldNames) > 1 {
 			res, err := experiment.RunInterleaved(ctx, m, coldNames)
 			if err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, err
 			}
 			for _, r := range res {
 				switch r.Scenario {
@@ -171,7 +177,7 @@ func runScenarios(ctx context.Context, m profile.Manifest, names []string, inter
 		case "s0-control":
 			res, err := experiment.RunS0Control(m)
 			if err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, err
 			}
 			s0 = res
 			results = append(results, res)
@@ -179,7 +185,7 @@ func runScenarios(ctx context.Context, m profile.Manifest, names []string, inter
 		case "s-ref":
 			res, err := experiment.RunSRef(m)
 			if err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, err
 			}
 			sRef = res
 			results = append(results, res)
@@ -187,7 +193,7 @@ func runScenarios(ctx context.Context, m profile.Manifest, names []string, inter
 		case "s-dw":
 			res, err := experiment.RunSDw(ctx, m)
 			if err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, err
 			}
 			sDw = res
 			results = append(results, res)
@@ -195,7 +201,7 @@ func runScenarios(ctx context.Context, m profile.Manifest, names []string, inter
 		case "overhead":
 			oh, err := experiment.RunOverhead(ctx, m)
 			if err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, err
 			}
 			results = append(results, oh...)
 			if len(oh) == 2 {
@@ -204,17 +210,29 @@ func runScenarios(ctx context.Context, m profile.Manifest, names []string, inter
 		case "route-p", "route-c":
 			res, err := experiment.RunRouteScenario(ctx, m, strings.TrimPrefix(name, "route-"))
 			if err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, err
 			}
 			routeResults = append(routeResults, res)
+		case "steady-d", "steady-p", "steady-c":
+			res, err := experiment.RunSteadyScenario(ctx, m, strings.TrimPrefix(name, "steady-"), m.RouteRatio)
+			if err != nil {
+				return nil, nil, nil, nil, nil, err
+			}
+			routeResults = append(routeResults, res)
+		case "routes-paired":
+			res, err := experiment.RunRoutesPaired(ctx, m)
+			if err != nil {
+				return nil, nil, nil, nil, nil, err
+			}
+			pairResults = append(pairResults, res)
 		case "fail-proxy", "fail-client-p", "fail-client-c", "fail-zk-p", "fail-zk-c":
 			res, err := experiment.RunFailureScenario(ctx, m, name)
 			if err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, err
 			}
 			failResults = append(failResults, res)
 		default:
-			return nil, nil, nil, nil, fmt.Errorf("unknown scenario %s", name)
+			return nil, nil, nil, nil, nil, fmt.Errorf("unknown scenario %s", name)
 		}
 	}
 
@@ -223,7 +241,7 @@ func runScenarios(ctx context.Context, m profile.Manifest, names []string, inter
 			hypo[k] = v
 		}
 	}
-	return results, routeResults, failResults, hypo, nil
+	return results, routeResults, pairResults, failResults, hypo, nil
 }
 
 func reportCmd(args []string) {
