@@ -26,6 +26,7 @@ func main() {
 	}
 
 	work := workload.New(cfg.IndexKeys)
+	reports := workload.NewReportStore(cfg.EventStoreURL, cfg.WarmupTimeout)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -89,7 +90,7 @@ func main() {
 		defer func() { _ = zkReg.Close() }()
 	}
 
-	srv := httpserver.New(cfg.HTTPAddr, cfg.Role, logger, work, wk)
+	srv := httpserver.New(cfg.HTTPAddr, cfg.Role, logger, work, reports, wk)
 	if err := srv.Start(); err != nil {
 		logger.Error("start server", slog.String("err", err.Error()))
 		os.Exit(1)

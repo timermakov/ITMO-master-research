@@ -19,6 +19,7 @@ const (
 	EnvReadyAfter    = "DWSS_WARMUP_READY_AFTER"
 	EnvWarmupTimeout = "DWSS_WARMUP_TIMEOUT_SEC"
 	EnvShadowKeep    = "DWSS_SHADOW_METRICS_KEEP"
+	EnvEventStoreURL = "DWSS_EVENT_STORE_URL"
 )
 
 // Settings holds LoadedService configuration from environment.
@@ -34,6 +35,7 @@ type Settings struct {
 	ReadyAfter    int
 	WarmupTimeout time.Duration
 	ShadowKeep    int
+	EventStoreURL string
 }
 
 // Load reads required environment variables.
@@ -71,6 +73,9 @@ func Load() (Settings, error) {
 		return s, err
 	}
 	if s.ShadowKeep, err = envcfg.RequiredInt(EnvShadowKeep); err != nil {
+		return s, err
+	}
+	if s.EventStoreURL, err = envcfg.Required(EnvEventStoreURL); err != nil {
 		return s, err
 	}
 	return s, nil
