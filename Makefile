@@ -1,4 +1,4 @@
-.PHONY: test vet lint build tidy profile-cpu profile-flame profile-heap load compose-up compose-down bench-s0 bench-s-ref bench-s-dw bench-overhead bench-h4 bench-all figures results-v4 l1-mvp
+.PHONY: test vet lint build tidy profile-cpu profile-flame profile-heap load compose-up compose-down bench-s0 bench-s-ref bench-s-dw bench-overhead bench-h4 bench-all figures results-v4 l1-mvp l1-analysis
 
 ifneq (,$(wildcard .env.local))
 include .env.local
@@ -115,3 +115,6 @@ figures:
 
 l1-mvp:
 	bash benchmark/scripts/run_l1_mvp.sh
+
+l1-analysis:
+	python benchmark/scripts/analyze_l1_mvp.py results/l1-mvp --trace benchmark/traces/l1-mvp-100.json --figures
