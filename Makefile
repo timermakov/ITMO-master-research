@@ -42,7 +42,6 @@ lint:
 
 build:
 	cd LoadedService && go build -o ../bin/loadedservice ./cmd/server
-	cd LoadedService && go build -o ../bin/event-store ./cmd/eventstore
 	cd cmd/mirror-proxy && go build -o ../../bin/mirror-proxy .
 	cd cmd/warmup-coordinator && go build -o ../../bin/warmup-coordinator .
 	cd benchmark && go build -o ../bin/bench ./cmd/bench

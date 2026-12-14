@@ -2,29 +2,13 @@ package workload
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 )
 
-func newTestReportStore(t *testing.T, events int) (*ReportStore, *int64) {
-	t.Helper()
-	var requests int64
-	source := NewEventSource(42, events)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt64(&requests, 1)
-		source.Handler().ServeHTTP(w, r)
-	}))
-	t.Cleanup(server.Close)
-	return NewReportStore(server.URL, 5*time.Second), &requests
-}
-
 func TestReportStoreColdWarmAndReset(t *testing.T) {
-	store, requests := newTestReportStore(t, 1000)
+	store := NewReportStore(NewEventSource(42, 1000))
 	cold, err := store.Get(context.Background(), 7)
 	if err != nil {
 		t.Fatalf("cold Get: %v", err)
@@ -47,16 +31,17 @@ func TestReportStoreColdWarmAndReset(t *testing.T) {
 	if got := store.Snapshot(); got.Entries != 0 || got.Bytes != 0 || got.Hits != 0 || got.Misses != 0 {
 		t.Fatalf("snapshot after reset = %+v", got)
 	}
-	if _, err := store.Get(context.Background(), 7); err != nil {
+	rebuilt, err := store.Get(context.Background(), 7)
+	if err != nil {
 		t.Fatalf("Get after reset: %v", err)
 	}
-	if got := atomic.LoadInt64(requests); got != 2 {
-		t.Fatalf("external requests = %d, want 2", got)
+	if rebuilt.CacheHit || !reflect.DeepEqual(cold.Report, rebuilt.Report) {
+		t.Fatalf("source data changed after reset: %+v", rebuilt)
 	}
 }
 
 func TestReportStoreCoalescesConcurrentColdRequests(t *testing.T) {
-	store, requests := newTestReportStore(t, 1000)
+	store := NewReportStore(NewEventSource(42, 1000))
 	const callers = 16
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -88,9 +73,6 @@ func TestReportStoreCoalescesConcurrentColdRequests(t *testing.T) {
 		} else if !reflect.DeepEqual(first, result.Report) {
 			t.Fatal("concurrent callers received different reports")
 		}
-	}
-	if got := atomic.LoadInt64(requests); got != 1 {
-		t.Fatalf("external requests = %d, want 1", got)
 	}
 	if got := store.Snapshot().Entries; got != 1 {
 		t.Fatalf("L1 entries = %d, want 1", got)

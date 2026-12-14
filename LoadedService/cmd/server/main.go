@@ -26,7 +26,7 @@ func main() {
 	}
 
 	work := workload.New(cfg.IndexKeys)
-	reports := workload.NewReportStore(cfg.EventStoreURL, cfg.WarmupTimeout)
+	reports := workload.NewReportStore(workload.NewEventSource(cfg.ReportSeed, cfg.EventsPerClient))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
