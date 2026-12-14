@@ -1,0 +1,249 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/itmo-vkr/dwss/clientroute"
+	vegeta "github.com/tsenart/vegeta/v12/lib"
+)
+
+func startAttacks(mode, baseURL string, ids []int64, rps, clients int, timeout time.Duration, zk, service, activeURL, warmupURL string, startSignal <-chan struct{}) ([]*vegeta.Attacker, []func(), <-chan []vegeta.Result, error) {
+	rates := distributeRate(clients, rps)
+	var sequence atomic.Uint64
+	targeter := func(target *vegeta.Target) error {
+		index := sequence.Add(1) - 1
+		target.Method = http.MethodGet
+		target.URL = fmt.Sprintf("%s/report?clientID=%d", baseURL, ids[index%uint64(len(ids))])
+		return nil
+	}
+	attackers := make([]*vegeta.Attacker, 0, clients)
+	closers := make([]func(), 0, clients)
+	resultChannel := make(chan *vegeta.Result, 1024)
+	collected := make(chan []vegeta.Result, 1)
+	go func() {
+		var results []vegeta.Result
+		for item := range resultChannel {
+			if item != nil {
+				results = append(results, *item)
+			}
+		}
+		collected <- results
+	}()
+	var wg sync.WaitGroup
+	for i := 0; i < clients; i++ {
+		httpClient := &http.Client{Timeout: timeout, Transport: newTransport(64)}
+		if mode == "c" {
+			source := clientroute.NewZKSource([]string{zk}, service, 10*time.Second, nil)
+			client, err := clientroute.NewClient(context.Background(), clientroute.Config{
+				ClientID: fmt.Sprintf("l1-%d", i+1), HTTPTimeout: timeout,
+				HTTPMaxConnsPerHost: 64, ShadowMaxInFlight: 64,
+				ResolveAddr: func(addr string) string {
+					if strings.Contains(addr, "active") {
+						return strings.TrimPrefix(activeURL, "http://")
+					}
+					return strings.TrimPrefix(warmupURL, "http://")
+				},
+			}, source)
+			if err != nil {
+				for _, closeClient := range closers {
+					closeClient()
+				}
+				return nil, nil, nil, err
+			}
+			readyCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			err = client.WaitReady(readyCtx)
+			cancel()
+			if err == nil && len(client.Instances()) == 0 {
+				err = fmt.Errorf("initial topology is empty")
+			}
+			if err != nil {
+				_ = client.Close()
+				for _, closeClient := range closers {
+					closeClient()
+				}
+				return nil, nil, nil, fmt.Errorf("client %d initial sync: %w (zk=%q service=%q instances=%d)", i+1, err, zk, service, len(client.Instances()))
+			}
+			httpClient = &http.Client{Timeout: timeout, Transport: &clientroute.Transport{Client: client}}
+			closers = append(closers, func() { _ = client.Close() })
+		}
+		attacker := vegeta.NewAttacker(
+			vegeta.Client(httpClient), vegeta.Workers(10), vegeta.MaxWorkers(64),
+		)
+		attackers = append(attackers, attacker)
+	}
+	for i, attacker := range attackers {
+		wg.Add(1)
+		go func(rate int, attacker *vegeta.Attacker) {
+			defer wg.Done()
+			<-startSignal
+			for result := range attacker.Attack(targeter, vegeta.Rate{Freq: rate, Per: time.Second}, 0, "l1") {
+				resultChannel <- result
+			}
+		}(rates[i], attacker)
+	}
+	go func() {
+		wg.Wait()
+		close(resultChannel)
+	}()
+	return attackers, closers, collected, nil
+}
+
+func newTransport(limit int) *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConns = limit
+	transport.MaxIdleConnsPerHost = limit
+	transport.MaxConnsPerHost = limit
+	return transport
+}
+
+func distributeRate(clients, rps int) []int {
+	rates := make([]int, clients)
+	for i := range rates {
+		rates[i] = rps / clients
+		if i < rps%clients {
+			rates[i]++
+		}
+	}
+	return rates
+}
+
+func waitReady(client *http.Client, target string, start time.Time, timeout time.Duration) (time.Time, string) {
+	deadline := start.Add(timeout)
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		state, err := getState(client, target)
+		if err == nil && state.Work.Ready {
+			return time.Now(), ""
+		}
+		if time.Now().After(deadline) {
+			return time.Time{}, "work set was not ready before timeout"
+		}
+		<-ticker.C
+	}
+}
+
+func resetSession(client *http.Client, target string, ids []int64) error {
+	body, _ := json.Marshal(map[string]any{"clientIDs": ids})
+	resp, err := client.Post(target+"/session", "application/json", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("session status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func getState(client *http.Client, target string) (stateSnapshot, error) {
+	var state stateSnapshot
+	resp, err := client.Get(target + "/state")
+	if err != nil {
+		return state, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return state, fmt.Errorf("state status %d", resp.StatusCode)
+	}
+	return state, json.NewDecoder(resp.Body).Decode(&state)
+}
+
+func getReport(client *http.Client, target string, id int64) (reportPayload, error) {
+	var payload reportPayload
+	resp, err := client.Get(fmt.Sprintf("%s/report?clientID=%d", target, id))
+	if err != nil {
+		return payload, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return payload, fmt.Errorf("report status %d", resp.StatusCode)
+	}
+	return payload, json.NewDecoder(resp.Body).Decode(&payload)
+}
+
+func warmProbe(client *http.Client, target string, ids []int64, count int) (metrics, error) {
+	latencies := make([]float64, 0, count)
+	for i := 0; i < count; i++ {
+		start := time.Now()
+		payload, err := getReport(client, target, ids[i%len(ids)])
+		if err != nil {
+			return metrics{}, err
+		}
+		if !payload.CacheHit {
+			return metrics{}, fmt.Errorf("warm probe received L1 miss for clientID %d", ids[i%len(ids)])
+		}
+		latencies = append(latencies, float64(time.Since(start).Nanoseconds())/1e6)
+	}
+	return metrics{Requests: count, OK: count, P50Ms: percentile(latencies, .50), P95Ms: percentile(latencies, .95), P99Ms: percentile(latencies, .99)}, nil
+}
+
+func startedBefore(results []vegeta.Result, end time.Time) []vegeta.Result {
+	filtered := make([]vegeta.Result, 0, len(results))
+	for _, result := range results {
+		if result.Timestamp.Before(end) {
+			filtered = append(filtered, result)
+		}
+	}
+	return filtered
+}
+
+func summarize(results []vegeta.Result, durationSec float64) metrics {
+	m := metrics{Requests: len(results), Errors: map[string]int{}}
+	latencies := make([]float64, 0, len(results))
+	builds := make([]float64, 0)
+	for _, result := range results {
+		latencies = append(latencies, float64(result.Latency.Nanoseconds())/1e6)
+		if result.Error == "" && result.Code == http.StatusOK {
+			m.OK++
+		} else {
+			m.Failed++
+			key := result.Error
+			if key == "" {
+				key = fmt.Sprintf("http_%d", result.Code)
+			}
+			m.Errors[key]++
+		}
+		if len(result.Body) > 0 {
+			var payload reportPayload
+			if json.Unmarshal(result.Body, &payload) == nil && !payload.CacheHit && payload.BuildNs > 0 {
+				builds = append(builds, float64(payload.BuildNs)/1e6)
+			}
+		}
+	}
+	m.ColdBuilds = len(builds)
+	m.ColdBuildP50Ms = percentile(builds, .50)
+	m.ColdBuildP95Ms = percentile(builds, .95)
+	if m.Requests > 0 {
+		m.ErrorShare = float64(m.Failed) / float64(m.Requests)
+	}
+	if durationSec > 0 {
+		m.OfferedRPS = float64(m.Requests) / durationSec
+	}
+	m.P50Ms = percentile(latencies, .50)
+	m.P95Ms = percentile(latencies, .95)
+	m.P99Ms = percentile(latencies, .99)
+	return m
+}
+
+func percentile(values []float64, quantile float64) float64 {
+	if len(values) == 0 {
+		return 0
+	}
+	sort.Float64s(values)
+	index := int(math.Ceil(quantile*float64(len(values)))) - 1
+	if index < 0 {
+		index = 0
+	}
+	return values[index]
+}

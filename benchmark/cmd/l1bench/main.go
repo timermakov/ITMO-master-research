@@ -1,0 +1,248 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/itmo-vkr/dwss/benchmark/internal/coord"
+	"github.com/itmo-vkr/dwss/warmkit"
+)
+
+type traceFile struct {
+	Name      string  `json:"name"`
+	ClientIDs []int64 `json:"clientIDs"`
+}
+
+type workSnapshot struct {
+	Required  int  `json:"required"`
+	Completed int  `json:"completed"`
+	Ready     bool `json:"ready"`
+}
+
+type stateSnapshot struct {
+	L1 struct {
+		Entries int   `json:"entries"`
+		Bytes   int64 `json:"bytes"`
+		Hits    int64 `json:"hits"`
+		Misses  int64 `json:"misses"`
+	} `json:"l1"`
+	Work workSnapshot `json:"work"`
+}
+
+type reportPayload struct {
+	Report struct {
+		P95 int64 `json:"p95"`
+	} `json:"report"`
+	CacheHit bool  `json:"cacheHit"`
+	BuildNs  int64 `json:"buildNs"`
+}
+
+type metrics struct {
+	Requests       int            `json:"requests"`
+	OK             int            `json:"ok"`
+	Failed         int            `json:"failed"`
+	ErrorShare     float64        `json:"errorShare"`
+	OfferedRPS     float64        `json:"offeredRps"`
+	P50Ms          float64        `json:"p50Ms"`
+	P95Ms          float64        `json:"p95Ms"`
+	P99Ms          float64        `json:"p99Ms"`
+	Errors         map[string]int `json:"errors,omitempty"`
+	ColdBuilds     int            `json:"coldBuilds,omitempty"`
+	ColdBuildP50Ms float64        `json:"coldBuildP50Ms,omitempty"`
+	ColdBuildP95Ms float64        `json:"coldBuildP95Ms,omitempty"`
+}
+
+type result struct {
+	Protocol    string       `json:"protocol"`
+	Mode        string       `json:"mode"`
+	RPS         int          `json:"rps"`
+	Clients     int          `json:"clients"`
+	TraceName   string       `json:"traceName"`
+	TraceSHA256 string       `json:"traceSha256"`
+	WorkItems   int          `json:"workItems"`
+	StartedAt   time.Time    `json:"startedAt"`
+	GitCommit   string       `json:"gitCommit"`
+	GitDirty    bool         `json:"gitDirty"`
+	GoVersion   string       `json:"goVersion"`
+	Valid       bool         `json:"valid"`
+	Message     string       `json:"message,omitempty"`
+	ReadyMs     int64        `json:"readyMs"`
+	Work        workSnapshot `json:"work"`
+	L1          any          `json:"l1"`
+	Primary     metrics      `json:"primary"`
+	WarmProbe   metrics      `json:"warmProbe"`
+}
+
+func main() {
+	var cfg struct {
+		mode, tracePath, out                     string
+		activeURL, warmupURL, proxyURL, coordURL string
+		zk, service                              string
+		rps, clients, probe                      int
+		maxReady, timeout                        time.Duration
+	}
+	flag.StringVar(&cfg.mode, "mode", "", "control, p, or c")
+	flag.StringVar(&cfg.tracePath, "trace", "", "JSON trace with clientIDs")
+	flag.StringVar(&cfg.out, "out", "", "output JSON file")
+	flag.StringVar(&cfg.activeURL, "active", "http://127.0.0.1:8080", "active URL")
+	flag.StringVar(&cfg.warmupURL, "warmup", "http://127.0.0.1:8081", "warmup URL")
+	flag.StringVar(&cfg.proxyURL, "proxy", "http://127.0.0.1:8090", "proxy URL")
+	flag.StringVar(&cfg.coordURL, "coord", "http://127.0.0.1:8091", "coordinator URL")
+	flag.StringVar(&cfg.zk, "zk", "127.0.0.1:2181", "ZooKeeper endpoint")
+	flag.StringVar(&cfg.service, "service", "loaded-service", "service name")
+	flag.IntVar(&cfg.rps, "rps", 0, "total requests per second")
+	flag.IntVar(&cfg.clients, "clients", 4, "logical clients")
+	flag.IntVar(&cfg.probe, "probe", 20, "warm direct probe requests")
+	flag.DurationVar(&cfg.maxReady, "max-ready", 60*time.Second, "maximum time to ready")
+	flag.DurationVar(&cfg.timeout, "timeout", 10*time.Second, "request timeout")
+	flag.Parse()
+	if err := run(cfg.mode, cfg.tracePath, cfg.out, cfg.activeURL, cfg.warmupURL, cfg.proxyURL, cfg.coordURL, cfg.zk, cfg.service, cfg.rps, cfg.clients, cfg.probe, cfg.maxReady, cfg.timeout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, service string, rps, clients, probe int, maxReady, timeout time.Duration) error {
+	if mode != "control" && mode != "p" && mode != "c" {
+		return fmt.Errorf("mode must be control, p, or c")
+	}
+	if rps < 1 || clients < 1 || clients > rps || probe < 0 || out == "" {
+		return fmt.Errorf("invalid rps, clients, probe, or out")
+	}
+	traceBytes, err := os.ReadFile(tracePath)
+	if err != nil {
+		return err
+	}
+	var trace traceFile
+	if err := json.Unmarshal(traceBytes, &trace); err != nil {
+		return err
+	}
+	if len(trace.ClientIDs) == 0 {
+		return fmt.Errorf("trace has no clientIDs")
+	}
+	seen := make(map[int64]struct{}, len(trace.ClientIDs))
+	for _, id := range trace.ClientIDs {
+		if id < 0 {
+			return fmt.Errorf("trace contains negative clientID")
+		}
+		if _, ok := seen[id]; ok {
+			return fmt.Errorf("trace contains duplicate clientID %d", id)
+		}
+		seen[id] = struct{}{}
+	}
+	client := &http.Client{Timeout: timeout}
+	if err := coord.BaselineMirror(coordURL, "active-1"); err != nil {
+		return err
+	}
+	defer func() { _ = coord.BaselineMirror(coordURL, "active-1") }()
+
+	target := warmupURL
+	if mode == "p" || mode == "c" {
+		for _, id := range trace.ClientIDs {
+			if _, err := getReport(client, activeURL, id); err != nil {
+				return fmt.Errorf("prewarm active: %w", err)
+			}
+		}
+	}
+	if err := resetSession(client, target, trace.ClientIDs); err != nil {
+		return fmt.Errorf("reset target session: %w", err)
+	}
+	if mode == "p" || mode == "c" {
+		if err := coord.MirrorConfig(coordURL, mirrorConfig()); err != nil {
+			return fmt.Errorf("enable mirroring: %w", err)
+		}
+	}
+
+	commit, dirty := gitState()
+	res := result{
+		Protocol: "l1-mvp-1", Mode: mode, RPS: rps, Clients: clients,
+		TraceName: trace.Name, TraceSHA256: fmt.Sprintf("%x", sha256.Sum256(traceBytes)),
+		WorkItems: len(trace.ClientIDs), StartedAt: time.Now().UTC(), GitCommit: commit,
+		GitDirty: dirty, GoVersion: runtime.Version(),
+	}
+	baseURL := warmupURL
+	switch mode {
+	case "p":
+		baseURL = proxyURL
+	case "c":
+		baseURL = "http://clientroute"
+	}
+	startSignal := make(chan struct{})
+	attackers, closers, results, err := startAttacks(mode, baseURL, trace.ClientIDs, rps, clients, timeout, zk, service, activeURL, warmupURL, startSignal)
+	if err != nil {
+		return fmt.Errorf("start attacks: %w", err)
+	}
+	defer func() {
+		for _, closeClient := range closers {
+			closeClient()
+		}
+	}()
+	start := time.Now()
+	close(startSignal)
+	readyAt, message := waitReady(client, target, start, maxReady)
+	for _, attacker := range attackers {
+		attacker.Stop()
+	}
+	primary := <-results
+	res.Valid = !readyAt.IsZero()
+	if res.Valid {
+		res.ReadyMs = readyAt.Sub(start).Milliseconds()
+	}
+	res.Message = message
+	state, stateErr := getState(client, target)
+	if stateErr != nil {
+		return stateErr
+	}
+	res.Work = state.Work
+	res.L1 = state.L1
+	attackDuration := time.Since(start)
+	if res.Valid {
+		primary = startedBefore(primary, readyAt)
+		attackDuration = readyAt.Sub(start)
+	}
+	res.Primary = summarize(primary, attackDuration.Seconds())
+	warm, err := warmProbe(client, target, trace.ClientIDs, probe)
+	if err != nil {
+		return fmt.Errorf("warm probe: %w", err)
+	}
+	res.WarmProbe = warm
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(res, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(out, append(data, '\n'), 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("mode=%s rps=%d valid=%t ready=%dms offered=%.1f p99=%.2fms errors=%d\n", mode, rps, res.Valid, res.ReadyMs, res.Primary.OfferedRPS, res.Primary.P99Ms, res.Primary.Failed)
+	return nil
+}
+
+func mirrorConfig() warmkit.MirrorConfig {
+	return warmkit.MirrorConfig{
+		Enabled: true, Ratio: 1, ActiveInstanceID: "active-1", TargetInstanceID: "warmup-1",
+	}
+}
+
+func gitState() (string, bool) {
+	commit := "unknown"
+	if output, err := exec.Command("git", "rev-parse", "--short", "HEAD").Output(); err == nil {
+		commit = strings.TrimSpace(string(output))
+	}
+	dirty := false
+	if output, err := exec.Command("git", "status", "--porcelain").Output(); err == nil {
+		dirty = len(strings.TrimSpace(string(output))) > 0
+	}
+	return commit, dirty
+}

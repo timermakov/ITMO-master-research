@@ -1,4 +1,4 @@
-.PHONY: test vet lint build tidy profile-cpu profile-flame profile-heap load compose-up compose-down bench-s0 bench-s-ref bench-s-dw bench-overhead bench-h4 bench-all figures results-v4
+.PHONY: test vet lint build tidy profile-cpu profile-flame profile-heap load compose-up compose-down bench-s0 bench-s-ref bench-s-dw bench-overhead bench-h4 bench-all figures results-v4 l1-mvp
 
 ifneq (,$(wildcard .env.local))
 include .env.local
@@ -18,6 +18,7 @@ test:
 	cd benchmark && go test ./...
 	bash -n benchmark/scripts/run_v4.sh
 	bash -n benchmark/scripts/run_v4_extra.sh
+	bash -n benchmark/scripts/run_l1_mvp.sh
 	python -m unittest discover -s benchmark/scripts -p 'test_*.py'
 
 vet:
@@ -45,6 +46,7 @@ build:
 	cd cmd/mirror-proxy && go build -o ../../bin/mirror-proxy .
 	cd cmd/warmup-coordinator && go build -o ../../bin/warmup-coordinator .
 	cd benchmark && go build -o ../bin/bench ./cmd/bench
+	cd benchmark && go build -o ../bin/l1bench ./cmd/l1bench
 
 results-v4:
 	python benchmark/scripts/analyze_v4.py results/v4
@@ -110,3 +112,6 @@ bench-all:
 figures:
 	python -m pip install -q -r scripts/benchmark-figures/requirements.txt
 	python scripts/benchmark-figures/generate_all.py --out figures
+
+l1-mvp:
+	bash benchmark/scripts/run_l1_mvp.sh
