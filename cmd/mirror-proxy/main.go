@@ -131,10 +131,10 @@ type proxyRouter struct {
 	proxyMu sync.Mutex
 	proxies map[string]*httputil.ReverseProxy
 
-	requestsOK       int64
-	requestsFailed   int64
-	shadowSent       int64
-	shadowErrors     int64
+	requestsOK     int64
+	requestsFailed int64
+	shadowSent     int64
+	shadowErrors   int64
 }
 
 func newProxyRouter(log *slog.Logger, conn *zk.Conn, service string) *proxyRouter {
