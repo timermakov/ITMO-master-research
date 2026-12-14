@@ -13,22 +13,24 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Pipeline:
+#   Format -> Static analysis (parallel with Tests) -> Build
+#         -> Tests
+
 jobs:
-  quality:
-    name: Format, vet and lint
+  format:
+    name: Format
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
           go-version: '1.26.x'
-          cache-dependency-path: '**/go.sum'
+          cache: false
 
       - name: Check gofmt
         shell: bash
@@ -41,6 +43,21 @@ jobs:
             exit 1
           fi
 
+  static-analysis:
+    name: Static analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: format
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: '**/go.sum'
+
       - name: Run go vet
         run: make vet
 
@@ -50,10 +67,11 @@ jobs:
       - name: Run golangci-lint
         run: make lint
 
-  test-build:
-    name: Test and build
+  tests:
+    name: Tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    needs: format
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -74,8 +92,25 @@ jobs:
       - name: Install Python dependencies
         run: python -m pip install -r scripts/benchmark-figures/requirements.txt
 
-      - name: Run tests
+      - name: Run Go, Python, and shell tests
         run: make test
 
-      - name: Build binaries
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs:
+      - static-analysis
+      - tests
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: '**/go.sum'
+
+      - name: Build all binaries
         run: make build
