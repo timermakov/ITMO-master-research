@@ -44,6 +44,7 @@ func New(addr, role string, log *slog.Logger, work *workload.Engine, reports *wo
 	mux.HandleFunc("GET /report", s.handleReport)
 	mux.HandleFunc("POST /warmup", s.handleWarmup)
 	mux.HandleFunc("POST /reset", s.handleReset)
+	mux.HandleFunc("POST /session", s.handleSession)
 	mux.HandleFunc("GET /state", s.handleState)
 	handler := http.Handler(mux)
 	if wk != nil {
@@ -133,10 +134,42 @@ func (s *Server) handleReset(w http.ResponseWriter, r *http.Request) {
 	s.respondJSON(w, http.StatusOK, map[string]string{"status": "reset"})
 }
 
+func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
+	if s.reports == nil {
+		s.respondError(w, http.StatusServiceUnavailable, fmt.Errorf("report store is not configured"))
+		return
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		s.respondError(w, http.StatusBadRequest, err)
+		return
+	}
+	var request struct {
+		ClientIDs []int64 `json:"clientIDs"`
+	}
+	if err := json.Unmarshal(body, &request); err != nil {
+		s.respondError(w, http.StatusBadRequest, err)
+		return
+	}
+	if len(request.ClientIDs) == 0 {
+		s.respondError(w, http.StatusBadRequest, fmt.Errorf("clientIDs must not be empty"))
+		return
+	}
+	for _, clientID := range request.ClientIDs {
+		if clientID < 0 {
+			s.respondError(w, http.StatusBadRequest, fmt.Errorf("clientIDs must be non-negative"))
+			return
+		}
+	}
+	s.reports.ResetWorkSet(request.ClientIDs)
+	s.respondJSON(w, http.StatusOK, s.reports.WorkSnapshot())
+}
+
 func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
 	resp := map[string]any{"workload": s.work.SnapshotState()}
 	if s.reports != nil {
 		resp["l1"] = s.reports.Snapshot()
+		resp["work"] = s.reports.WorkSnapshot()
 	}
 	if s.warmkit != nil {
 		resp["warmkit"] = s.warmkit.Snapshot()

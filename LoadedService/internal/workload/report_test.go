@@ -42,6 +42,7 @@ func TestReportStoreColdWarmAndReset(t *testing.T) {
 
 func TestReportStoreCoalescesConcurrentColdRequests(t *testing.T) {
 	store := NewReportStore(NewEventSource(42, 1000))
+	store.ResetWorkSet([]int64{9})
 	const callers = 16
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -76,5 +77,36 @@ func TestReportStoreCoalescesConcurrentColdRequests(t *testing.T) {
 	}
 	if got := store.Snapshot().Entries; got != 1 {
 		t.Fatalf("L1 entries = %d, want 1", got)
+	}
+	if got := store.WorkSnapshot(); got.Completed != 1 || !got.Ready {
+		t.Fatalf("work snapshot = %+v, want one completed and ready", got)
+	}
+}
+
+func TestWorkSetCountsUniqueMaterializedKeys(t *testing.T) {
+	store := NewReportStore(NewEventSource(42, 100))
+	store.ResetWorkSet([]int64{1, 2, 2, 3})
+	if got := store.WorkSnapshot(); got.Required != 3 || got.Completed != 0 || got.Ready {
+		t.Fatalf("initial work snapshot = %+v", got)
+	}
+	for _, clientID := range []int64{1, 1, 99, 2} {
+		if _, err := store.Get(context.Background(), clientID); err != nil {
+			t.Fatalf("Get(%d): %v", clientID, err)
+		}
+	}
+	if got := store.WorkSnapshot(); got.Required != 3 || got.Completed != 2 || got.Ready {
+		t.Fatalf("partial work snapshot = %+v", got)
+	}
+	if _, err := store.Get(context.Background(), 3); err != nil {
+		t.Fatalf("Get(3): %v", err)
+	}
+	if got := store.WorkSnapshot(); got.Completed != 3 || !got.Ready {
+		t.Fatalf("completed work snapshot = %+v", got)
+	}
+	if _, err := store.Get(context.Background(), 4); err != nil {
+		t.Fatalf("Get(4) after ready: %v", err)
+	}
+	if got := store.WorkSnapshot(); got.Required != 3 || got.Completed != 3 || !got.Ready {
+		t.Fatalf("work changed by key outside W: %+v", got)
 	}
 }

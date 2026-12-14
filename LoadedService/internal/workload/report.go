@@ -28,20 +28,23 @@ type L1Snapshot struct {
 }
 
 type reportCall struct {
-	done   chan struct{}
-	result ReportResult
-	err    error
+	done       chan struct{}
+	result     ReportResult
+	generation uint64
 }
 
 type ReportStore struct {
 	source *EventSource
 
-	mu       sync.Mutex
-	cache    map[int64]Report
-	inFlight map[int64]*reportCall
-	bytes    int64
-	hits     int64
-	misses   int64
+	mu         sync.Mutex
+	cache      map[int64]Report
+	inFlight   map[int64]*reportCall
+	bytes      int64
+	hits       int64
+	misses     int64
+	generation uint64
+	required   map[int64]struct{}
+	completed  int
 }
 
 func NewReportStore(source *EventSource) *ReportStore {
@@ -65,34 +68,76 @@ func (s *ReportStore) Get(ctx context.Context, clientID int64) (ReportResult, er
 		s.mu.Unlock()
 		select {
 		case <-call.done:
-			call.result.LookupNs = time.Since(start).Nanoseconds()
-			return call.result, call.err
+			result := call.result
+			result.LookupNs = time.Since(start).Nanoseconds()
+			return result, nil
 		case <-ctx.Done():
 			return ReportResult{}, ctx.Err()
 		}
 	}
-	call := &reportCall{done: make(chan struct{})}
+	call := &reportCall{done: make(chan struct{}), generation: s.generation}
 	s.inFlight[clientID] = call
 	s.mu.Unlock()
 
 	call.result = s.build(clientID)
 	s.mu.Lock()
-	s.cache[clientID] = call.result.Report
-	s.bytes += reportBytes(call.result.Report)
-	delete(s.inFlight, clientID)
+	if call.generation == s.generation {
+		if _, exists := s.cache[clientID]; !exists {
+			s.cache[clientID] = call.result.Report
+			s.bytes += reportBytes(call.result.Report)
+			if _, required := s.required[clientID]; required {
+				s.completed++
+			}
+		}
+		if current := s.inFlight[clientID]; current == call {
+			delete(s.inFlight, clientID)
+		}
+	}
+	call.result.LookupNs = time.Since(start).Nanoseconds()
 	close(call.done)
 	s.mu.Unlock()
-	call.result.LookupNs = time.Since(start).Nanoseconds()
 	return call.result, nil
 }
 
 func (s *ReportStore) Reset() {
+	s.reset(nil)
+}
+
+func (s *ReportStore) ResetWorkSet(clientIDs []int64) {
+	s.reset(clientIDs)
+}
+
+func (s *ReportStore) reset(clientIDs []int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.generation++
 	s.cache = make(map[int64]Report)
+	s.inFlight = make(map[int64]*reportCall)
 	s.bytes = 0
 	s.hits = 0
 	s.misses = 0
+	s.completed = 0
+	s.required = make(map[int64]struct{}, len(clientIDs))
+	for _, clientID := range clientIDs {
+		s.required[clientID] = struct{}{}
+	}
+}
+
+type WorkSnapshot struct {
+	Required  int  `json:"required"`
+	Completed int  `json:"completed"`
+	Ready     bool `json:"ready"`
+}
+
+func (s *ReportStore) WorkSnapshot() WorkSnapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	required := len(s.required)
+	return WorkSnapshot{
+		Required:  required,
+		Completed: s.completed,
+		Ready:     required > 0 && s.completed == required,
+	}
 }
 
 func (s *ReportStore) Snapshot() L1Snapshot {
