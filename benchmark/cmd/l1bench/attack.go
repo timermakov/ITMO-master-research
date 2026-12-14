@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +18,48 @@ import (
 	"github.com/itmo-vkr/dwss/clientroute"
 	vegeta "github.com/tsenart/vegeta/v12/lib"
 )
+
+type requestRecord struct {
+	Phase         string    `json:"phase"`
+	StartedAt     time.Time `json:"startedAt"`
+	CompletedAt   time.Time `json:"completedAt"`
+	LatencyNs     int64     `json:"latencyNs"`
+	Code          uint16    `json:"code"`
+	Error         string    `json:"error,omitempty"`
+	URL           string    `json:"url,omitempty"`
+	ClientID      int64     `json:"clientID"`
+	BytesIn       uint64    `json:"bytesIn,omitempty"`
+	BytesOut      uint64    `json:"bytesOut,omitempty"`
+	BodyAvailable bool      `json:"bodyAvailable"`
+	CacheHit      bool      `json:"cacheHit"`
+	BuildNs       int64     `json:"buildNs,omitempty"`
+	InMeasurement bool      `json:"inMeasurement"`
+}
+
+func requestRecords(results []vegeta.Result, readyAt time.Time, valid bool) []requestRecord {
+	records := make([]requestRecord, 0, len(results))
+	for _, result := range results {
+		record := requestRecord{
+			Phase: "primary", StartedAt: result.Timestamp, CompletedAt: result.End(),
+			LatencyNs: result.Latency.Nanoseconds(), Code: result.Code, Error: result.Error,
+			URL: result.URL, BytesIn: result.BytesIn, BytesOut: result.BytesOut,
+			InMeasurement: valid && result.Timestamp.Before(readyAt),
+		}
+		if parsed, err := url.Parse(result.URL); err == nil {
+			record.ClientID, _ = strconv.ParseInt(parsed.Query().Get("clientID"), 10, 64)
+		}
+		if len(result.Body) > 0 {
+			var payload reportPayload
+			if json.Unmarshal(result.Body, &payload) == nil {
+				record.BodyAvailable = true
+				record.CacheHit = payload.CacheHit
+				record.BuildNs = payload.BuildNs
+			}
+		}
+		records = append(records, record)
+	}
+	return records
+}
 
 func startAttacks(mode, baseURL string, ids []int64, rps, clients int, timeout time.Duration, zk, service, activeURL, warmupURL string, startSignal <-chan struct{}) ([]*vegeta.Attacker, []func(), <-chan []vegeta.Result, error) {
 	rates := distributeRate(clients, rps)
@@ -172,20 +216,29 @@ func getReport(client *http.Client, target string, id int64) (reportPayload, err
 	return payload, json.NewDecoder(resp.Body).Decode(&payload)
 }
 
-func warmProbe(client *http.Client, target string, ids []int64, count int) (metrics, error) {
+func warmProbe(client *http.Client, target string, ids []int64, count int) (metrics, []requestRecord, error) {
 	latencies := make([]float64, 0, count)
+	records := make([]requestRecord, 0, count)
 	for i := 0; i < count; i++ {
+		clientID := ids[i%len(ids)]
 		start := time.Now()
-		payload, err := getReport(client, target, ids[i%len(ids)])
+		payload, err := getReport(client, target, clientID)
+		completed := time.Now()
 		if err != nil {
-			return metrics{}, err
+			return metrics{}, nil, err
 		}
 		if !payload.CacheHit {
-			return metrics{}, fmt.Errorf("warm probe received L1 miss for clientID %d", ids[i%len(ids)])
+			return metrics{}, nil, fmt.Errorf("warm probe received L1 miss for clientID %d", clientID)
 		}
-		latencies = append(latencies, float64(time.Since(start).Nanoseconds())/1e6)
+		latency := completed.Sub(start)
+		latencies = append(latencies, float64(latency.Nanoseconds())/1e6)
+		records = append(records, requestRecord{
+			Phase: "warm_probe", StartedAt: start, CompletedAt: completed,
+			LatencyNs: latency.Nanoseconds(), Code: http.StatusOK, ClientID: clientID,
+			BodyAvailable: true, CacheHit: true, BuildNs: payload.BuildNs, InMeasurement: true,
+		})
 	}
-	return metrics{Requests: count, OK: count, P50Ms: percentile(latencies, .50), P95Ms: percentile(latencies, .95), P99Ms: percentile(latencies, .99)}, nil
+	return metrics{Requests: count, OK: count, P50Ms: percentile(latencies, .50), P95Ms: percentile(latencies, .95), P99Ms: percentile(latencies, .99)}, records, nil
 }
 
 func startedBefore(results []vegeta.Result, end time.Time) []vegeta.Result {

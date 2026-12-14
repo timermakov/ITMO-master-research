@@ -62,24 +62,27 @@ type metrics struct {
 }
 
 type result struct {
-	Protocol    string       `json:"protocol"`
-	Mode        string       `json:"mode"`
-	RPS         int          `json:"rps"`
-	Clients     int          `json:"clients"`
-	TraceName   string       `json:"traceName"`
-	TraceSHA256 string       `json:"traceSha256"`
-	WorkItems   int          `json:"workItems"`
-	StartedAt   time.Time    `json:"startedAt"`
-	GitCommit   string       `json:"gitCommit"`
-	GitDirty    bool         `json:"gitDirty"`
-	GoVersion   string       `json:"goVersion"`
-	Valid       bool         `json:"valid"`
-	Message     string       `json:"message,omitempty"`
-	ReadyMs     int64        `json:"readyMs"`
-	Work        workSnapshot `json:"work"`
-	L1          any          `json:"l1"`
-	Primary     metrics      `json:"primary"`
-	WarmProbe   metrics      `json:"warmProbe"`
+	Protocol       string       `json:"protocol"`
+	RunID          string       `json:"runId"`
+	Mode           string       `json:"mode"`
+	RPS            int          `json:"rps"`
+	Clients        int          `json:"clients"`
+	TraceName      string       `json:"traceName"`
+	TraceSHA256    string       `json:"traceSha256"`
+	WorkItems      int          `json:"workItems"`
+	StartedAt      time.Time    `json:"startedAt"`
+	GitCommit      string       `json:"gitCommit"`
+	GitDirty       bool         `json:"gitDirty"`
+	GoVersion      string       `json:"goVersion"`
+	Valid          bool         `json:"valid"`
+	Message        string       `json:"message,omitempty"`
+	ReadyMs        int64        `json:"readyMs"`
+	Work           workSnapshot `json:"work"`
+	L1             any          `json:"l1"`
+	Primary        metrics      `json:"primary"`
+	WarmProbe      metrics      `json:"warmProbe"`
+	RequestsFile   string       `json:"requestsFile"`
+	RequestsSHA256 string       `json:"requestsSha256"`
 }
 
 func main() {
@@ -163,10 +166,12 @@ func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, ser
 	}
 
 	commit, dirty := gitState()
+	startedAt := time.Now().UTC()
 	res := result{
-		Protocol: "l1-mvp-1", Mode: mode, RPS: rps, Clients: clients,
+		Protocol: "l1-mvp-1", RunID: startedAt.Format("20060102T150405.000000000Z") + "-" + mode,
+		Mode: mode, RPS: rps, Clients: clients,
 		TraceName: trace.Name, TraceSHA256: fmt.Sprintf("%x", sha256.Sum256(traceBytes)),
-		WorkItems: len(trace.ClientIDs), StartedAt: time.Now().UTC(), GitCommit: commit,
+		WorkItems: len(trace.ClientIDs), StartedAt: startedAt, GitCommit: commit,
 		GitDirty: dirty, GoVersion: runtime.Version(),
 	}
 	baseURL := warmupURL
@@ -210,7 +215,7 @@ func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, ser
 		attackDuration = readyAt.Sub(start)
 	}
 	res.Primary = summarize(primary, attackDuration.Seconds())
-	warm, err := warmProbe(client, target, trace.ClientIDs, probe)
+	warm, probeRecords, err := warmProbe(client, target, trace.ClientIDs, probe)
 	if err != nil {
 		return fmt.Errorf("warm probe: %w", err)
 	}
@@ -218,6 +223,19 @@ func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, ser
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		return err
 	}
+	records := requestRecords(primary, readyAt, res.Valid)
+	records = append(records, probeRecords...)
+	requestsName := strings.TrimSuffix(filepath.Base(out), filepath.Ext(out)) + ".requests.json"
+	rawData, err := json.MarshalIndent(map[string]any{"runId": res.RunID, "records": records}, "", "  ")
+	if err != nil {
+		return err
+	}
+	rawData = append(rawData, '\n')
+	if err := os.WriteFile(filepath.Join(filepath.Dir(out), requestsName), rawData, 0o644); err != nil {
+		return err
+	}
+	res.RequestsFile = requestsName
+	res.RequestsSHA256 = fmt.Sprintf("%x", sha256.Sum256(rawData))
 	data, err := json.MarshalIndent(res, "", "  ")
 	if err != nil {
 		return err

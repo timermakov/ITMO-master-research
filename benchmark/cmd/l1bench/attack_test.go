@@ -43,3 +43,22 @@ func TestStartedBeforeFiltersLateResults(t *testing.T) {
 		t.Fatalf("filtered results = %d, want 1", len(filtered))
 	}
 }
+
+func TestRequestRecordsPreserveRawRequestData(t *testing.T) {
+	start := time.Now()
+	results := []vegeta.Result{{
+		Timestamp: start, Latency: 2 * time.Millisecond, Code: http.StatusOK,
+		URL: "http://service/report?clientID=42", Body: []byte(`{"cacheHit":false,"buildNs":1500000}`),
+	}}
+	records := requestRecords(results, start.Add(time.Second), true)
+	if len(records) != 1 {
+		t.Fatalf("records = %d, want 1", len(records))
+	}
+	record := records[0]
+	if record.ClientID != 42 || record.BuildNs != 1_500_000 || record.CacheHit || !record.BodyAvailable || !record.InMeasurement {
+		t.Fatalf("record = %+v", record)
+	}
+	if !record.CompletedAt.Equal(start.Add(2 * time.Millisecond)) {
+		t.Fatalf("completedAt = %v", record.CompletedAt)
+	}
+}

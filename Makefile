@@ -6,6 +6,8 @@ export
 endif
 
 GOLANGCI_LINT_CACHE ?= $(CURDIR)/.cache/golangci-lint
+L1_RESULTS ?= results/l1-mvp
+L1_TRACE ?= benchmark/traces/l1-mvp-100.json
 
 test:
 	cd clientroute && go test ./...
@@ -117,4 +119,4 @@ l1-mvp:
 	bash benchmark/scripts/run_l1_mvp.sh
 
 l1-analysis:
-	python benchmark/scripts/analyze_l1_mvp.py results/l1-mvp --trace benchmark/traces/l1-mvp-100.json --figures
+	python benchmark/scripts/analyze_l1_mvp.py $(L1_RESULTS) --trace $(L1_TRACE) --figures
