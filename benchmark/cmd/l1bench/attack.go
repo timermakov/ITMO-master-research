@@ -43,7 +43,7 @@ func requestRecords(results []vegeta.Result, readyAt time.Time, valid bool) []re
 			Phase: "primary", StartedAt: result.Timestamp, CompletedAt: result.End(),
 			LatencyNs: result.Latency.Nanoseconds(), Code: result.Code, Error: result.Error,
 			URL: result.URL, BytesIn: result.BytesIn, BytesOut: result.BytesOut,
-			InMeasurement: valid && result.Timestamp.Before(readyAt),
+			InMeasurement: valid && result.Timestamp.Before(readyAt) && result.Latency > 0,
 		}
 		if parsed, err := url.Parse(result.URL); err == nil {
 			record.ClientID, _ = strconv.ParseInt(parsed.Query().Get("clientID"), 10, 64)
@@ -244,7 +244,7 @@ func warmProbe(client *http.Client, target string, ids []int64, count int) (metr
 func startedBefore(results []vegeta.Result, end time.Time) []vegeta.Result {
 	filtered := make([]vegeta.Result, 0, len(results))
 	for _, result := range results {
-		if result.Timestamp.Before(end) {
+		if result.Timestamp.Before(end) && result.Latency > 0 {
 			filtered = append(filtered, result)
 		}
 	}
@@ -252,6 +252,13 @@ func startedBefore(results []vegeta.Result, end time.Time) []vegeta.Result {
 }
 
 func summarize(results []vegeta.Result, durationSec float64) metrics {
+	filtered := make([]vegeta.Result, 0, len(results))
+	for _, result := range results {
+		if result.Latency > 0 {
+			filtered = append(filtered, result)
+		}
+	}
+	results = filtered
 	m := metrics{Requests: len(results), Errors: map[string]int{}}
 	latencies := make([]float64, 0, len(results))
 	builds := make([]float64, 0)

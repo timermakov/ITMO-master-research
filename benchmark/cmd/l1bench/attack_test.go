@@ -37,7 +37,7 @@ func TestSummarizeIncludesLatencyErrorsAndColdBuild(t *testing.T) {
 
 func TestStartedBeforeFiltersLateResults(t *testing.T) {
 	now := time.Now()
-	results := []vegeta.Result{{Timestamp: now.Add(-time.Second)}, {Timestamp: now.Add(time.Second)}}
+	results := []vegeta.Result{{Timestamp: now.Add(-time.Second), Latency: time.Millisecond}, {Timestamp: now.Add(time.Second), Latency: time.Millisecond}}
 	filtered := startedBefore(results, now)
 	if len(filtered) != 1 {
 		t.Fatalf("filtered results = %d, want 1", len(filtered))
@@ -60,5 +60,20 @@ func TestRequestRecordsPreserveRawRequestData(t *testing.T) {
 	}
 	if !record.CompletedAt.Equal(start.Add(2 * time.Millisecond)) {
 		t.Fatalf("completedAt = %v", record.CompletedAt)
+	}
+}
+
+func TestZeroLatencyResultIsPreservedButNotMeasured(t *testing.T) {
+	now := time.Now()
+	results := []vegeta.Result{{Timestamp: now, Code: http.StatusOK}}
+	if got := startedBefore(results, now.Add(time.Second)); len(got) != 0 {
+		t.Fatalf("zero-latency result entered measurement window")
+	}
+	records := requestRecords(results, now.Add(time.Second), true)
+	if len(records) != 1 || records[0].InMeasurement {
+		t.Fatalf("raw zero-latency record = %+v", records)
+	}
+	if got := summarize(results, 1); got.Requests != 0 {
+		t.Fatalf("zero-latency result entered summary: %+v", got)
 	}
 }
