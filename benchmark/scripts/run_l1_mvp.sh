@@ -26,6 +26,8 @@ rps_step=${DWSS_L1_RPS_STEP:-100}
 max_rps=${DWSS_L1_MAX_RPS:-0}
 rps_grid=${DWSS_L1_RPS_GRID:-}
 modes_csv=${DWSS_L1_MODES:-control,p,c}
+active_ids=${DWSS_L1_ACTIVE_IDS:-active-1}
+active_urls=${DWSS_BENCH_ACTIVE_URLS:-$DWSS_BENCH_ACTIVE_URL}
 stop_on_slo=${DWSS_L1_STOP_ON_SLO:-1}
 sample_seed=${DWSS_L1_SAMPLE_SEED:-42}
 key_space=${DWSS_L1_KEY_SPACE:-1000}
@@ -70,6 +72,7 @@ config = {
     'modes': os.environ.get('DWSS_L1_MODES', 'control,p,c').split(','),
     'holdSec': float(os.environ.get('DWSS_L1_HOLD_SEC', '10')),
     'mirrorRatio': float(os.environ.get('DWSS_L1_MIRROR_RATIO', '1.0')),
+    'activeInstanceIds': os.environ.get('DWSS_L1_ACTIVE_IDS', 'active-1').split(','),
     'eventsPerClient': int(os.environ.get('DWSS_EVENTS_PER_CLIENT', '20000')),
     'reportStatistic': 'p50',
     'stopOnSlo': os.environ.get('DWSS_L1_STOP_ON_SLO', '1') == '1',
@@ -103,7 +106,7 @@ run_rps() {
             echo "[l1] rps=$rps rep=$rep mode=$mode"
             ../bin/l1bench \
                 -mode "$mode" -rps "$rps" -clients "$clients" -trace "$trace" -out "$out" \
-                -active "$DWSS_BENCH_ACTIVE_URL" -warmup "$DWSS_BENCH_WARMUP_URL" \
+                -active "$active_urls" -active-ids "$active_ids" -warmup "$DWSS_BENCH_WARMUP_URL" \
                 -proxy "$DWSS_BENCH_PROXY_URL" -coord "$DWSS_BENCH_COORD_URL" \
                 -zk "127.0.0.1:${DWSS_ZK_CLIENT_PORT:-2181}" -service "$DWSS_SERVICE_NAME" \
                 -probe "$probe" -probe-slo-ms "$slo_p99_ms" -mirror-ratio "$mirror_ratio" -max-ready "${max_ready}s" \

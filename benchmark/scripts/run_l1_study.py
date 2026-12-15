@@ -58,6 +58,24 @@ def configure_k(k, out):
     print(f"[study] services ready with K={k}", flush=True)
 
 
+def configure_active_count(count, k, out):
+    env = os.environ.copy()
+    env["DWSS_EVENTS_PER_CLIENT"] = str(k)
+    services = [
+        "loaded-service-active", "loaded-service-warmup", "mirror-proxy", "warmup-coordinator",
+    ] + [f"loaded-service-active-{index}" for index in range(2, count + 1)]
+    command(
+        ["docker", "compose", "-f", "deploy/docker-compose.yml", "-f", "deploy/docker-compose.multi-active.yml",
+         "--env-file", ".env.local", "up", "--build", "-d"] + services,
+        env, out / f"docker-active-{count}.log",
+    )
+    wait_http(os.environ.get("DWSS_BENCH_ACTIVE_URL", "http://127.0.0.1:8080"))
+    wait_http(os.environ.get("DWSS_BENCH_WARMUP_URL", "http://127.0.0.1:8081"))
+    for index in range(2, count + 1):
+        wait_http(f"http://127.0.0.1:{8080 + index}")
+    print(f"[study] {count} active instances ready", flush=True)
+
+
 def complete(base):
     validation = base / "analysis/validation.json"
     measured = base / "series-measured.json"
@@ -76,15 +94,18 @@ def analyze(base):
     )
 
 
-def sample_resources(stop, path):
+def sample_resources(stop, path, active_count=1):
+    containers = [
+        "deploy-loaded-service-active-1", "deploy-loaded-service-warmup-1",
+        "deploy-mirror-proxy-1", "deploy-warmup-coordinator-1", "deploy-zookeeper-1",
+    ]
+    containers += [f"deploy-loaded-service-active-{index}-1" for index in range(2, active_count + 1)]
     with path.open("a", encoding="utf-8") as target:
         while not stop.is_set():
             observed_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
             try:
                 output = subprocess.check_output(
-                    ["docker", "stats", "--no-stream", "--format", "{{json .}}",
-                     "deploy-loaded-service-active-1", "deploy-loaded-service-warmup-1",
-                     "deploy-mirror-proxy-1", "deploy-warmup-coordinator-1", "deploy-zookeeper-1"],
+                    ["docker", "stats", "--no-stream", "--format", "{{json .}}"] + containers,
                     cwd=ROOT, env=os.environ.copy(), text=True, stderr=subprocess.STDOUT, timeout=15,
                 )
                 for line in output.splitlines():
@@ -96,7 +117,7 @@ def sample_resources(stop, path):
             stop.wait(1)
 
 
-def run_series(out, name, k, n, m, rps_grid, modes, seeds, reps, hold, open_rps=False, mirror_ratio=1.0, max_ready=60):
+def run_series(out, name, k, n, m, rps_grid, modes, seeds, reps, hold, open_rps=False, mirror_ratio=1.0, max_ready=60, active_count=1):
     started = time.monotonic()
     for seed in seeds:
         base = out / name / f"seed{seed}"
@@ -105,6 +126,9 @@ def run_series(out, name, k, n, m, rps_grid, modes, seeds, reps, hold, open_rps=
             continue
         base.mkdir(parents=True, exist_ok=True)
         env = os.environ.copy()
+        active_ids = [f"active-{index}" for index in range(1, active_count + 1)]
+        active_urls = [os.environ.get("DWSS_BENCH_ACTIVE_URL", "http://127.0.0.1:8080")]
+        active_urls += [f"http://127.0.0.1:{8080 + index}" for index in range(2, active_count + 1)]
         env.update({
             "DWSS_EVENTS_PER_CLIENT": str(k),
             "DWSS_STUDY_EVENTS_PER_CLIENT": str(k),
@@ -118,6 +142,8 @@ def run_series(out, name, k, n, m, rps_grid, modes, seeds, reps, hold, open_rps=
             "DWSS_L1_HOLD_SEC": str(hold),
             "DWSS_L1_MIRROR_RATIO": str(mirror_ratio),
             "DWSS_L1_MAX_READY_SEC": str(max_ready),
+            "DWSS_L1_ACTIVE_IDS": ",".join(active_ids),
+            "DWSS_BENCH_ACTIVE_URLS": ",".join(active_urls),
             "DWSS_L1_RPS_START": "50",
             "DWSS_L1_RPS_STEP": "100",
             "DWSS_L1_MAX_RPS": "0",
@@ -129,7 +155,7 @@ def run_series(out, name, k, n, m, rps_grid, modes, seeds, reps, hold, open_rps=
         else:
             env["DWSS_L1_RPS_GRID"] = ",".join(str(value) for value in rps_grid)
         stop_resources = threading.Event()
-        resource_thread = threading.Thread(target=sample_resources, args=(stop_resources, base / "docker-stats.jsonl"), daemon=True)
+        resource_thread = threading.Thread(target=sample_resources, args=(stop_resources, base / "docker-stats.jsonl", active_count), daemon=True)
         resource_thread.start()
         try:
             command(["bash", "benchmark/scripts/run_l1_mvp.sh"], env, base / "runner.log")
@@ -141,7 +167,7 @@ def run_series(out, name, k, n, m, rps_grid, modes, seeds, reps, hold, open_rps=
             "completedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "name": name, "seed": seed, "K": k, "N": n, "M": m,
             "rpsGrid": rps_grid, "openRps": open_rps, "modes": modes, "reps": reps, "holdSec": hold,
-            "mirrorRatio": mirror_ratio, "maxReadySec": max_ready,
+            "mirrorRatio": mirror_ratio, "maxReadySec": max_ready, "activeCount": active_count,
             "elapsedSec": round(time.monotonic() - started, 3), "path": str(base),
         }
         with (out / "study-progress.jsonl").open("a", encoding="utf-8") as target:
@@ -158,7 +184,7 @@ def write_manifest(out, payload):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("stage", choices=("screening", "matrices", "ratio"))
+    parser.add_argument("stage", choices=("screening", "matrices", "ratio", "multi-active"))
     parser.add_argument("--out", required=True)
     parser.add_argument("--k", type=int, default=0)
     parser.add_argument("--hold", type=float, default=10)
@@ -166,6 +192,7 @@ def main():
     parser.add_argument("--stages", default="c,b,e,a")
     parser.add_argument("--modes", default="c")
     parser.add_argument("--ratios", default="0.1,0.25,0.5,0.75,1.0")
+    parser.add_argument("--mirror-ratio", type=float, default=1.0)
     args = parser.parse_args()
     out = Path(args.out)
     if not out.is_absolute():
@@ -177,6 +204,18 @@ def main():
         for k in (1000, 5000, 20000, 80000):
             configure_k(k, out)
             run_series(out, f"screening/k{k}", k, 10000, 1000, [1000], args.modes, [42], 3, args.hold)
+        return
+
+    if args.stage == "multi-active":
+        if args.k <= 0:
+            raise SystemExit("--k is required for multi-active")
+        if args.mirror_ratio <= 0 or args.mirror_ratio > 1:
+            raise SystemExit("--mirror-ratio must be in (0, 1]")
+        write_manifest(out, {"stage": "multi-active", "K": args.k, "N": 10000, "M": 1000, "RPS": [1000, 2000], "activeCounts": [2, 3, 4, 5], "mirrorRatio": args.mirror_ratio, "seeds": seeds, "modes": "p,c", "reps": 1, "holdSec": args.hold})
+        configure_k(args.k, out)
+        for count in (2, 3, 4, 5):
+            configure_active_count(count, args.k, out)
+            run_series(out, f"multi-active/a{count}", args.k, 10000, 1000, [1000, 2000], "p,c", seeds, 1, args.hold, mirror_ratio=args.mirror_ratio, active_count=count)
         return
 
     if args.stage == "ratio":

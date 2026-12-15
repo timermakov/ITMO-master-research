@@ -1,0 +1,84 @@
+services:
+  loaded-service-active-2:
+    build:
+      context: ..
+      dockerfile: LoadedService/Dockerfile
+    env_file:
+      - ../.env.local
+    environment:
+      DWSS_ROLE: active
+      DWSS_INSTANCE_ID: active-2
+      DWSS_HTTP_ADDR: loaded-service-active-2:8080
+      DWSS_INDEX_KEYS: ${DWSS_INDEX_KEYS}
+      DWSS_REPORT_SEED: ${DWSS_REPORT_SEED:-42}
+      DWSS_EVENTS_PER_CLIENT: ${DWSS_EVENTS_PER_CLIENT:-20000}
+    ports:
+      - "${DWSS_ACTIVE_2_HOST_PORT:-8082}:8080"
+    restart: unless-stopped
+    cpus: 1.0
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+
+  loaded-service-active-3:
+    build:
+      context: ..
+      dockerfile: LoadedService/Dockerfile
+    env_file:
+      - ../.env.local
+    environment:
+      DWSS_ROLE: active
+      DWSS_INSTANCE_ID: active-3
+      DWSS_HTTP_ADDR: loaded-service-active-3:8080
+      DWSS_INDEX_KEYS: ${DWSS_INDEX_KEYS}
+      DWSS_REPORT_SEED: ${DWSS_REPORT_SEED:-42}
+      DWSS_EVENTS_PER_CLIENT: ${DWSS_EVENTS_PER_CLIENT:-20000}
+    ports:
+      - "${DWSS_ACTIVE_3_HOST_PORT:-8083}:8080"
+    restart: unless-stopped
+    cpus: 1.0
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+
+  loaded-service-active-4:
+    build:
+      context: ..
+      dockerfile: LoadedService/Dockerfile
+    env_file:
+      - ../.env.local
+    environment:
+      DWSS_ROLE: active
+      DWSS_INSTANCE_ID: active-4
+      DWSS_HTTP_ADDR: loaded-service-active-4:8080
+      DWSS_INDEX_KEYS: ${DWSS_INDEX_KEYS}
+      DWSS_REPORT_SEED: ${DWSS_REPORT_SEED:-42}
+      DWSS_EVENTS_PER_CLIENT: ${DWSS_EVENTS_PER_CLIENT:-20000}
+    ports:
+      - "${DWSS_ACTIVE_4_HOST_PORT:-8084}:8080"
+    restart: unless-stopped
+    cpus: 1.0
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+
+  loaded-service-active-5:
+    build:
+      context: ..
+      dockerfile: LoadedService/Dockerfile
+    env_file:
+      - ../.env.local
+    environment:
+      DWSS_ROLE: active
+      DWSS_INSTANCE_ID: active-5
+      DWSS_HTTP_ADDR: loaded-service-active-5:8080
+      DWSS_INDEX_KEYS: ${DWSS_INDEX_KEYS}
+      DWSS_REPORT_SEED: ${DWSS_REPORT_SEED:-42}
+      DWSS_EVENTS_PER_CLIENT: ${DWSS_EVENTS_PER_CLIENT:-20000}
+    ports:
+      - "${DWSS_ACTIVE_5_HOST_PORT:-8085}:8080"
+    restart: unless-stopped
+    cpus: 1.0
+    depends_on:
+      zookeeper:
+        condition: service_healthy

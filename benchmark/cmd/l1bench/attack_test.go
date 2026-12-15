@@ -11,9 +11,24 @@ import (
 )
 
 func TestMirrorConfigRatio(t *testing.T) {
-	cfg := mirrorConfig(.25)
-	if !cfg.Enabled || cfg.Ratio != .25 || cfg.ActiveInstanceID != "active-1" || cfg.TargetInstanceID != "warmup-1" {
+	cfg := mirrorConfig(.25, []string{"active-1"})
+	if !cfg.Enabled || cfg.Ratio != .25 || cfg.ActiveInstanceID != "active-1" || len(cfg.ActiveIDs()) != 1 || cfg.TargetInstanceID != "warmup-1" {
 		t.Fatalf("mirror config = %+v", cfg)
+	}
+}
+
+func TestResolveActiveURL(t *testing.T) {
+	ids := []string{"active-1", "active-2"}
+	urls := []string{"http://127.0.0.1:8080", "http://127.0.0.1:8082"}
+	for _, test := range []struct{ addr, want string }{
+		{"loaded-service-active:8080", "127.0.0.1:8080"},
+		{"loaded-service-active-2:8080", "127.0.0.1:8082"},
+		{"active-2:8080", "127.0.0.1:8082"},
+	} {
+		got, ok := resolveActiveURL(test.addr, ids, urls)
+		if !ok || got != test.want {
+			t.Fatalf("resolveActiveURL(%q) = %q, %t, want %q", test.addr, got, ok, test.want)
+		}
 	}
 }
 

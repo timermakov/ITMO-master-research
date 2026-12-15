@@ -40,6 +40,12 @@ class AnalyzeL1MVPTest(unittest.TestCase):
         data["mirrorRatio"] = 1.5
         self.assertIn("mirror_ratio", validate_run(data))
 
+    def test_active_count_must_match_instance_ids(self):
+        data = valid_run()
+        data["activeInstanceIds"] = ["active-1", "active-2"]
+        data["activeCount"] = 1
+        self.assertIn("active_instances", validate_run(data))
+
     def test_aggregate_keeps_range_and_mean_ci(self):
         row = {"rps": 50, "mode": "control", "readyMs": 2000, "offeredRps": 50, "p50Ms": 2, "p95Ms": 4, "p99Ms": 5, "errorShare": 0, "warmProbeP99Ms": 1, "coldBuildP50Ms": 2, "steadyP50Ms": 1, "steadyP95Ms": 2, "steadyP99Ms": 3, "sloFailed": False}
         other = dict(row, readyMs=3000, p99Ms=15)

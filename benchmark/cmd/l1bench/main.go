@@ -78,53 +78,56 @@ type metrics struct {
 }
 
 type result struct {
-	Protocol        string       `json:"protocol"`
-	RunID           string       `json:"runId"`
-	Mode            string       `json:"mode"`
-	RPS             int          `json:"rps"`
-	Clients         int          `json:"clients"`
-	TraceName       string       `json:"traceName"`
-	TraceSHA256     string       `json:"traceSha256"`
-	WorkItems       int          `json:"workItems"`
-	StartedAt       time.Time    `json:"startedAt"`
-	GitCommit       string       `json:"gitCommit"`
-	GitDirty        bool         `json:"gitDirty"`
-	GoVersion       string       `json:"goVersion"`
-	Valid           bool         `json:"valid"`
-	Message         string       `json:"message,omitempty"`
-	ReadyMs         int64        `json:"readyMs"`
-	ReadyNs         int64        `json:"readyNs"`
-	ObservedReadyMs int64        `json:"observedReadyMs"`
-	DrainMs         int64        `json:"drainMs"`
-	TrafficReadyMs  int64        `json:"trafficReadyMs"`
-	TrafficReady    bool         `json:"trafficReady"`
-	MirrorRatio     float64      `json:"mirrorRatio"`
-	HoldSec         float64      `json:"holdSec"`
-	Work            workSnapshot `json:"work"`
-	L1              l1Snapshot   `json:"l1"`
-	FinalL1         l1Snapshot   `json:"finalL1"`
-	Primary         metrics      `json:"primary"`
-	Steady          metrics      `json:"steady"`
-	WarmProbe       metrics      `json:"warmProbe"`
-	RequestsFile    string       `json:"requestsFile"`
-	RequestsSHA256  string       `json:"requestsSha256"`
-	StatesFile      string       `json:"statesFile"`
-	StatesSHA256    string       `json:"statesSha256"`
+	Protocol          string       `json:"protocol"`
+	RunID             string       `json:"runId"`
+	Mode              string       `json:"mode"`
+	RPS               int          `json:"rps"`
+	Clients           int          `json:"clients"`
+	TraceName         string       `json:"traceName"`
+	TraceSHA256       string       `json:"traceSha256"`
+	WorkItems         int          `json:"workItems"`
+	StartedAt         time.Time    `json:"startedAt"`
+	GitCommit         string       `json:"gitCommit"`
+	GitDirty          bool         `json:"gitDirty"`
+	GoVersion         string       `json:"goVersion"`
+	Valid             bool         `json:"valid"`
+	Message           string       `json:"message,omitempty"`
+	ReadyMs           int64        `json:"readyMs"`
+	ReadyNs           int64        `json:"readyNs"`
+	ObservedReadyMs   int64        `json:"observedReadyMs"`
+	DrainMs           int64        `json:"drainMs"`
+	TrafficReadyMs    int64        `json:"trafficReadyMs"`
+	TrafficReady      bool         `json:"trafficReady"`
+	ActiveInstanceIDs []string     `json:"activeInstanceIds"`
+	ActiveCount       int          `json:"activeCount"`
+	MirrorRatio       float64      `json:"mirrorRatio"`
+	HoldSec           float64      `json:"holdSec"`
+	Work              workSnapshot `json:"work"`
+	L1                l1Snapshot   `json:"l1"`
+	FinalL1           l1Snapshot   `json:"finalL1"`
+	Primary           metrics      `json:"primary"`
+	Steady            metrics      `json:"steady"`
+	WarmProbe         metrics      `json:"warmProbe"`
+	RequestsFile      string       `json:"requestsFile"`
+	RequestsSHA256    string       `json:"requestsSha256"`
+	StatesFile        string       `json:"statesFile"`
+	StatesSHA256      string       `json:"statesSha256"`
 }
 
 func main() {
 	var cfg struct {
-		mode, tracePath, out                     string
-		activeURL, warmupURL, proxyURL, coordURL string
-		zk, service                              string
-		rps, clients, probe                      int
-		probeSLOMs, mirrorRatio                  float64
-		maxReady, drainTimeout, timeout, hold    time.Duration
+		mode, tracePath, out                                string
+		activeURL, activeIDs, warmupURL, proxyURL, coordURL string
+		zk, service                                         string
+		rps, clients, probe                                 int
+		probeSLOMs, mirrorRatio                             float64
+		maxReady, drainTimeout, timeout, hold               time.Duration
 	}
 	flag.StringVar(&cfg.mode, "mode", "", "control, p, or c")
 	flag.StringVar(&cfg.tracePath, "trace", "", "JSON trace with clientIDs")
 	flag.StringVar(&cfg.out, "out", "", "output JSON file")
-	flag.StringVar(&cfg.activeURL, "active", "http://127.0.0.1:8080", "active URL")
+	flag.StringVar(&cfg.activeURL, "active", "http://127.0.0.1:8080", "comma-separated active URLs")
+	flag.StringVar(&cfg.activeIDs, "active-ids", "active-1", "comma-separated active instance IDs")
 	flag.StringVar(&cfg.warmupURL, "warmup", "http://127.0.0.1:8081", "warmup URL")
 	flag.StringVar(&cfg.proxyURL, "proxy", "http://127.0.0.1:8090", "proxy URL")
 	flag.StringVar(&cfg.coordURL, "coord", "http://127.0.0.1:8091", "coordinator URL")
@@ -140,13 +143,13 @@ func main() {
 	flag.DurationVar(&cfg.hold, "hold", 0, "steady-state load duration after readiness")
 	flag.DurationVar(&cfg.timeout, "timeout", 10*time.Second, "request timeout")
 	flag.Parse()
-	if err := run(cfg.mode, cfg.tracePath, cfg.out, cfg.activeURL, cfg.warmupURL, cfg.proxyURL, cfg.coordURL, cfg.zk, cfg.service, cfg.rps, cfg.clients, cfg.probe, cfg.probeSLOMs, cfg.mirrorRatio, cfg.maxReady, cfg.drainTimeout, cfg.hold, cfg.timeout); err != nil {
+	if err := run(cfg.mode, cfg.tracePath, cfg.out, cfg.activeURL, cfg.activeIDs, cfg.warmupURL, cfg.proxyURL, cfg.coordURL, cfg.zk, cfg.service, cfg.rps, cfg.clients, cfg.probe, cfg.probeSLOMs, cfg.mirrorRatio, cfg.maxReady, cfg.drainTimeout, cfg.hold, cfg.timeout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, service string, rps, clients, probe int, probeSLOMs, mirrorRatio float64, maxReady, drainTimeout, hold, timeout time.Duration) error {
+func run(mode, tracePath, out, activeURL, activeIDsCSV, warmupURL, proxyURL, coordURL, zk, service string, rps, clients, probe int, probeSLOMs, mirrorRatio float64, maxReady, drainTimeout, hold, timeout time.Duration) error {
 	if mode != "control" && mode != "p" && mode != "c" {
 		return fmt.Errorf("mode must be control, p, or c")
 	}
@@ -155,6 +158,11 @@ func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, ser
 	}
 	if hold < 0 || drainTimeout <= 0 || probeSLOMs <= 0 || mirrorRatio <= 0 || mirrorRatio > 1 {
 		return fmt.Errorf("invalid hold, drain timeout, probe SLO, or mirror ratio")
+	}
+	activeURLs := splitCSV(activeURL)
+	activeIDs := splitCSV(activeIDsCSV)
+	if len(activeIDs) == 0 || len(activeIDs) != len(activeURLs) {
+		return fmt.Errorf("active IDs and URLs must be non-empty and have equal length")
 	}
 	traceBytes, err := os.ReadFile(tracePath)
 	if err != nil {
@@ -185,9 +193,11 @@ func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, ser
 
 	target := warmupURL
 	if mode == "p" || mode == "c" {
-		for _, id := range trace.ClientIDs {
-			if _, err := getReport(client, activeURL, id); err != nil {
-				return fmt.Errorf("prewarm active: %w", err)
+		for _, url := range activeURLs {
+			for _, id := range trace.ClientIDs {
+				if _, err := getReport(client, url, id); err != nil {
+					return fmt.Errorf("prewarm active %s: %w", url, err)
+				}
 			}
 		}
 	}
@@ -195,7 +205,7 @@ func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, ser
 		return fmt.Errorf("reset target session: %w", err)
 	}
 	if mode == "p" || mode == "c" {
-		if err := coord.MirrorConfig(coordURL, mirrorConfig(mirrorRatio)); err != nil {
+		if err := coord.MirrorConfig(coordURL, mirrorConfig(mirrorRatio, activeIDs)); err != nil {
 			return fmt.Errorf("enable mirroring: %w", err)
 		}
 	}
@@ -208,6 +218,7 @@ func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, ser
 		TraceName: trace.Name, TraceSHA256: fmt.Sprintf("%x", sha256.Sum256(traceBytes)),
 		WorkItems: len(trace.ClientIDs), StartedAt: startedAt, GitCommit: commit,
 		GitDirty: dirty, GoVersion: runtime.Version(), HoldSec: hold.Seconds(), MirrorRatio: mirrorRatio,
+		ActiveInstanceIDs: append([]string(nil), activeIDs...), ActiveCount: len(activeIDs),
 	}
 	baseURL := warmupURL
 	switch mode {
@@ -217,7 +228,7 @@ func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, ser
 		baseURL = "http://clientroute"
 	}
 	startSignal := make(chan struct{})
-	attackers, closers, results, err := startAttacks(mode, baseURL, trace.ClientIDs, rps, clients, timeout, zk, service, activeURL, warmupURL, startSignal)
+	attackers, closers, results, err := startAttacks(mode, baseURL, trace.ClientIDs, rps, clients, timeout, zk, service, activeURLs, activeIDs, warmupURL, startSignal)
 	if err != nil {
 		return fmt.Errorf("start attacks: %w", err)
 	}
@@ -287,7 +298,7 @@ func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, ser
 	records = append(records, probeRecords...)
 	if hold > 0 && res.Valid {
 		steadySignal := make(chan struct{})
-		steadyAttackers, steadyClosers, steadyResults, err := startAttacks(mode, baseURL, trace.ClientIDs, rps, clients, timeout, zk, service, activeURL, warmupURL, steadySignal)
+		steadyAttackers, steadyClosers, steadyResults, err := startAttacks(mode, baseURL, trace.ClientIDs, rps, clients, timeout, zk, service, activeURLs, activeIDs, warmupURL, steadySignal)
 		if err != nil {
 			return fmt.Errorf("start steady attacks: %w", err)
 		}
@@ -350,10 +361,20 @@ func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, ser
 	return nil
 }
 
-func mirrorConfig(ratio float64) warmkit.MirrorConfig {
+func mirrorConfig(ratio float64, activeIDs []string) warmkit.MirrorConfig {
 	return warmkit.MirrorConfig{
-		Enabled: true, Ratio: ratio, ActiveInstanceID: "active-1", TargetInstanceID: "warmup-1",
+		Enabled: true, Ratio: ratio, ActiveInstanceID: activeIDs[0], ActiveInstanceIDs: append([]string(nil), activeIDs...), TargetInstanceID: "warmup-1",
 	}
+}
+
+func splitCSV(raw string) []string {
+	var values []string
+	for _, item := range strings.Split(raw, ",") {
+		if value := strings.TrimSpace(item); value != "" {
+			values = append(values, value)
+		}
+	}
+	return values
 }
 
 func gitState() (string, bool) {

@@ -65,7 +65,7 @@ func requestRecords(results []vegeta.Result, phase string, readyAt time.Time, va
 	return records
 }
 
-func startAttacks(mode, baseURL string, ids []int64, rps, clients int, timeout time.Duration, zk, service, activeURL, warmupURL string, startSignal <-chan struct{}) ([]*vegeta.Attacker, []func(), <-chan []vegeta.Result, error) {
+func startAttacks(mode, baseURL string, ids []int64, rps, clients int, timeout time.Duration, zk, service string, activeURLs, activeIDs []string, warmupURL string, startSignal <-chan struct{}) ([]*vegeta.Attacker, []func(), <-chan []vegeta.Result, error) {
 	rates := distributeRate(clients, rps)
 	var sequence atomic.Uint64
 	targeter := func(target *vegeta.Target) error {
@@ -96,8 +96,8 @@ func startAttacks(mode, baseURL string, ids []int64, rps, clients int, timeout t
 				ClientID: fmt.Sprintf("l1-%d", i+1), HTTPTimeout: timeout,
 				HTTPMaxConnsPerHost: 64, ShadowMaxInFlight: 64,
 				ResolveAddr: func(addr string) string {
-					if strings.Contains(addr, "active") {
-						return strings.TrimPrefix(activeURL, "http://")
+					if resolved, ok := resolveActiveURL(addr, activeIDs, activeURLs); ok {
+						return resolved
 					}
 					return strings.TrimPrefix(warmupURL, "http://")
 				},
@@ -144,6 +144,23 @@ func startAttacks(mode, baseURL string, ids []int64, rps, clients int, timeout t
 		close(resultChannel)
 	}()
 	return attackers, closers, collected, nil
+}
+
+func resolveActiveURL(addr string, activeIDs, activeURLs []string) (string, bool) {
+	host := strings.Split(addr, ":")[0]
+	for i, id := range activeIDs {
+		if i >= len(activeURLs) {
+			break
+		}
+		matches := host == id || host == "loaded-service-"+id
+		if id == "active-1" && host == "loaded-service-active" {
+			matches = true
+		}
+		if matches {
+			return strings.TrimPrefix(activeURLs[i], "http://"), true
+		}
+	}
+	return "", false
 }
 
 func newTransport(limit int) *http.Transport {

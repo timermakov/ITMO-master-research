@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/itmo-vkr/dwss/warmkit"
@@ -71,9 +72,10 @@ type Client struct {
 	readyOnce     sync.Once
 	shadowSlots   chan struct{}
 
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
-	shadowWG sync.WaitGroup
+	cancel         context.CancelFunc
+	wg             sync.WaitGroup
+	shadowWG       sync.WaitGroup
+	activeSequence atomic.Uint64
 }
 
 // NewClient subscribes to the source and returns a ready client.
@@ -213,7 +215,12 @@ func (c *Client) DoResponse(ctx context.Context, path string) (int, time.Duratio
 	mirror := c.mirror
 	c.mu.RUnlock()
 
-	ordered := orderCandidates(instances, mirror.ActiveInstanceID)
+	activeID := mirror.ActiveInstanceID
+	if ids := mirror.ActiveIDs(); len(ids) > 0 {
+		index := (c.activeSequence.Add(1) - 1) % uint64(len(ids))
+		activeID = ids[index]
+	}
+	ordered := orderCandidates(instances, activeID)
 	if len(ordered) == 0 {
 		c.metrics.requests.With(resultLabel, "no_active").Inc()
 		return 0, 0, 0, nil, ErrNoActiveInstance
