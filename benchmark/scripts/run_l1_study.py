@@ -4,6 +4,7 @@ import datetime
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import time
 import urllib.request
@@ -12,11 +13,22 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def command(args, env, log_path):
+    run_args = [str(value) for value in args]
+    if os.name == "nt" and run_args[0] == "bash":
+        git_executable = shutil.which("git")
+        candidates = []
+        if git_executable:
+            candidates.append(Path(git_executable).resolve().parents[2] / "bin/bash.exe")
+        candidates.append(Path(r"C:\Program Files\Git\bin\bash.exe"))
+        bash = next((path for path in candidates if path.exists()), None)
+        if bash is None:
+            raise RuntimeError("Git Bash was not found")
+        run_args[0] = str(bash)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("a", encoding="utf-8") as target:
-        target.write(f"\n$ {' '.join(str(value) for value in args)}\n")
+        target.write(f"\n$ {' '.join(run_args)}\n")
         target.flush()
-        subprocess.run([str(value) for value in args], cwd=ROOT, env=env, stdout=target, stderr=subprocess.STDOUT, check=True)
+        subprocess.run(run_args, cwd=ROOT, env=env, stdout=target, stderr=subprocess.STDOUT, check=True)
 
 
 def wait_http(url, timeout=90):
