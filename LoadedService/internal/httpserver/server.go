@@ -3,6 +3,7 @@ package httpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -161,7 +162,14 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.reports.ResetWorkSet(request.ClientIDs)
+	if err := s.reports.SetWorkSet(request.ClientIDs); err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, workload.ErrWorkSetConflict) {
+			status = http.StatusConflict
+		}
+		s.respondError(w, status, err)
+		return
+	}
 	s.respondJSON(w, http.StatusOK, s.reports.WorkSnapshot())
 }
 

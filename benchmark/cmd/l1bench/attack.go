@@ -178,8 +178,19 @@ func waitReady(client *http.Client, target string, start time.Time, timeout time
 }
 
 func resetSession(client *http.Client, target string, ids []int64) error {
+	resp, err := client.Post(target+"/reset", "application/json", nil)
+	if err != nil {
+		return err
+	}
+	if err := resp.Body.Close(); err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("reset status %d", resp.StatusCode)
+	}
+
 	body, _ := json.Marshal(map[string]any{"clientIDs": ids})
-	resp, err := client.Post(target+"/session", "application/json", bytes.NewReader(body))
+	resp, err = client.Post(target+"/session", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}

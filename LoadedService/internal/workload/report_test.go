@@ -2,7 +2,9 @@ package workload
 
 import (
 	"context"
+	"errors"
 	"reflect"
+	"sort"
 	"sync"
 	"testing"
 )
@@ -42,7 +44,9 @@ func TestReportStoreColdWarmAndReset(t *testing.T) {
 
 func TestReportStoreCoalescesConcurrentColdRequests(t *testing.T) {
 	store := NewReportStore(NewEventSource(42, 1000))
-	store.ResetWorkSet([]int64{9})
+	if err := store.SetWorkSet([]int64{9}); err != nil {
+		t.Fatalf("SetWorkSet: %v", err)
+	}
 	const callers = 16
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -85,7 +89,9 @@ func TestReportStoreCoalescesConcurrentColdRequests(t *testing.T) {
 
 func TestWorkSetCountsUniqueMaterializedKeys(t *testing.T) {
 	store := NewReportStore(NewEventSource(42, 100))
-	store.ResetWorkSet([]int64{1, 2, 2, 3})
+	if err := store.SetWorkSet([]int64{1, 2, 2, 3}); err != nil {
+		t.Fatalf("SetWorkSet: %v", err)
+	}
 	if got := store.WorkSnapshot(); got.Required != 3 || got.Completed != 0 || got.Ready {
 		t.Fatalf("initial work snapshot = %+v", got)
 	}
@@ -108,5 +114,62 @@ func TestWorkSetCountsUniqueMaterializedKeys(t *testing.T) {
 	}
 	if got := store.WorkSnapshot(); got.Required != 3 || got.Completed != 3 || !got.Ready {
 		t.Fatalf("work changed by key outside W: %+v", got)
+	}
+}
+
+func TestReportStoreComputesMedian(t *testing.T) {
+	source := NewEventSource(42, 1000)
+	values := source.Events(7)
+	sort.Slice(values, func(i, j int) bool { return values[i] < values[j] })
+	middle := len(values) / 2
+	want := values[middle-1] + (values[middle]-values[middle-1])/2
+
+	store := NewReportStore(source)
+	result, err := store.Get(context.Background(), 7)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if result.Report.P50 != want {
+		t.Fatalf("P50 = %d, want median %d", result.Report.P50, want)
+	}
+}
+
+func TestSetWorkSetIsIdempotentAndRequiresExplicitReset(t *testing.T) {
+	store := NewReportStore(NewEventSource(42, 100))
+	if err := store.SetWorkSet([]int64{1, 2}); err != nil {
+		t.Fatalf("SetWorkSet: %v", err)
+	}
+	if _, err := store.Get(context.Background(), 1); err != nil {
+		t.Fatalf("Get(1): %v", err)
+	}
+	beforeL1 := store.Snapshot()
+	beforeWork := store.WorkSnapshot()
+
+	if err := store.SetWorkSet([]int64{2, 1, 1}); err != nil {
+		t.Fatalf("duplicate SetWorkSet: %v", err)
+	}
+	if got := store.Snapshot(); !reflect.DeepEqual(got, beforeL1) {
+		t.Fatalf("duplicate session reset L1: before %+v, after %+v", beforeL1, got)
+	}
+	if got := store.WorkSnapshot(); !reflect.DeepEqual(got, beforeWork) {
+		t.Fatalf("duplicate session changed work: before %+v, after %+v", beforeWork, got)
+	}
+
+	if err := store.SetWorkSet([]int64{3}); !errors.Is(err, ErrWorkSetConflict) {
+		t.Fatalf("different SetWorkSet error = %v, want ErrWorkSetConflict", err)
+	}
+	if got := store.Snapshot(); !reflect.DeepEqual(got, beforeL1) {
+		t.Fatalf("conflicting session reset L1: before %+v, after %+v", beforeL1, got)
+	}
+
+	store.Reset()
+	if err := store.SetWorkSet([]int64{3}); err != nil {
+		t.Fatalf("SetWorkSet after reset: %v", err)
+	}
+	if got := store.Snapshot(); got.Entries != 0 || got.Hits != 0 || got.Misses != 0 {
+		t.Fatalf("L1 after explicit reset = %+v", got)
+	}
+	if got := store.WorkSnapshot(); got.Required != 1 || got.Completed != 0 || got.Ready {
+		t.Fatalf("work after explicit reset = %+v", got)
 	}
 }

@@ -40,7 +40,7 @@ type stateSnapshot struct {
 
 type reportPayload struct {
 	Report struct {
-		P95 int64 `json:"p95"`
+		P50 int64 `json:"p50"`
 	} `json:"report"`
 	CacheHit bool  `json:"cacheHit"`
 	BuildNs  int64 `json:"buildNs"`
@@ -168,7 +168,7 @@ func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, ser
 	commit, dirty := gitState()
 	startedAt := time.Now().UTC()
 	res := result{
-		Protocol: "l1-mvp-1", RunID: startedAt.Format("20060102T150405.000000000Z") + "-" + mode,
+		Protocol: "l1-mvp-2", RunID: startedAt.Format("20060102T150405.000000000Z") + "-" + mode,
 		Mode: mode, RPS: rps, Clients: clients,
 		TraceName: trace.Name, TraceSHA256: fmt.Sprintf("%x", sha256.Sum256(traceBytes)),
 		WorkItems: len(trace.ClientIDs), StartedAt: startedAt, GitCommit: commit,

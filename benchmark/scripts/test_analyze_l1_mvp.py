@@ -7,7 +7,7 @@ from analyze_l1_mvp import aggregate, bootstrap_mean_ci, validate_raw, validate_
 
 def valid_run():
     return {
-        "protocol": "l1-mvp-1", "valid": True, "gitDirty": False,
+        "protocol": "l1-mvp-2", "valid": True, "gitDirty": False,
         "workItems": 2, "traceSha256": "abc", "runId": "run-1",
         "work": {"required": 2, "completed": 2, "ready": True},
         "l1": {"entries": 2},

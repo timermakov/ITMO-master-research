@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -75,5 +76,21 @@ func TestZeroLatencyResultIsPreservedButNotMeasured(t *testing.T) {
 	}
 	if got := summarize(results, 1); got.Requests != 0 {
 		t.Fatalf("zero-latency result entered summary: %+v", got)
+	}
+}
+
+func TestResetSessionExplicitlyResetsBeforeConfiguring(t *testing.T) {
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	if err := resetSession(server.Client(), server.URL, []int64{1, 2}); err != nil {
+		t.Fatalf("resetSession: %v", err)
+	}
+	if len(paths) != 2 || paths[0] != "/reset" || paths[1] != "/session" {
+		t.Fatalf("request sequence = %v, want [/reset /session]", paths)
 	}
 }

@@ -10,7 +10,7 @@ from pathlib import Path
 
 def validate_run(data, trace_hash=None):
     errors = []
-    if data.get("protocol") != "l1-mvp-1":
+    if data.get("protocol") != "l1-mvp-2":
         errors.append("protocol")
     if not data.get("valid"):
         errors.append("invalid")

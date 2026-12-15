@@ -2,6 +2,7 @@ package workload
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"sync"
 	"time"
@@ -10,7 +11,7 @@ import (
 type Report struct {
 	ClientID int64 `json:"clientID"`
 	Samples  int   `json:"samples"`
-	P95      int64 `json:"p95"`
+	P50      int64 `json:"p50"`
 }
 
 type ReportResult struct {
@@ -100,14 +101,6 @@ func (s *ReportStore) Get(ctx context.Context, clientID int64) (ReportResult, er
 }
 
 func (s *ReportStore) Reset() {
-	s.reset(nil)
-}
-
-func (s *ReportStore) ResetWorkSet(clientIDs []int64) {
-	s.reset(clientIDs)
-}
-
-func (s *ReportStore) reset(clientIDs []int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.generation++
@@ -117,10 +110,48 @@ func (s *ReportStore) reset(clientIDs []int64) {
 	s.hits = 0
 	s.misses = 0
 	s.completed = 0
-	s.required = make(map[int64]struct{}, len(clientIDs))
+	s.required = make(map[int64]struct{})
+}
+
+var ErrWorkSetConflict = errors.New("work set is already configured; reset before starting a different session")
+
+func (s *ReportStore) SetWorkSet(clientIDs []int64) error {
+	next := make(map[int64]struct{}, len(clientIDs))
 	for _, clientID := range clientIDs {
-		s.required[clientID] = struct{}{}
+		next[clientID] = struct{}{}
 	}
+	if len(next) == 0 {
+		return errors.New("work set must not be empty")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sameWorkSet(s.required, next) {
+		return nil
+	}
+	if len(s.required) > 0 {
+		return ErrWorkSetConflict
+	}
+	s.required = next
+	s.completed = 0
+	for clientID := range next {
+		if _, ok := s.cache[clientID]; ok {
+			s.completed++
+		}
+	}
+	return nil
+}
+
+func sameWorkSet(a, b map[int64]struct{}) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for clientID := range a {
+		if _, ok := b[clientID]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 type WorkSnapshot struct {
@@ -150,12 +181,16 @@ func (s *ReportStore) build(clientID int64) ReportResult {
 	start := time.Now()
 	values := s.source.Events(clientID)
 	sort.Slice(values, func(i, j int) bool { return values[i] < values[j] })
-	p95 := int64(0)
+	p50 := int64(0)
 	if len(values) > 0 {
-		p95 = values[(len(values)-1)*95/100]
+		middle := len(values) / 2
+		p50 = values[middle]
+		if len(values)%2 == 0 {
+			p50 = values[middle-1] + (values[middle]-values[middle-1])/2
+		}
 	}
 	return ReportResult{
-		Report:  Report{ClientID: clientID, Samples: len(values), P95: p95},
+		Report:  Report{ClientID: clientID, Samples: len(values), P50: p50},
 		BuildNs: time.Since(start).Nanoseconds(),
 	}
 }
