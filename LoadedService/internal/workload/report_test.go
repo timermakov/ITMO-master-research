@@ -26,7 +26,7 @@ func TestReportStoreColdWarmAndReset(t *testing.T) {
 		t.Fatalf("warm report differs from cold report")
 	}
 	snapshot := store.Snapshot()
-	if snapshot.Entries != 1 || snapshot.Hits != 1 || snapshot.Misses != 1 || snapshot.Bytes <= 0 {
+	if snapshot.Entries != 1 || snapshot.Hits != 1 || snapshot.Misses != 1 || snapshot.Builds != 1 || snapshot.InFlight != 0 || snapshot.Bytes <= 0 {
 		t.Fatalf("snapshot = %+v", snapshot)
 	}
 	store.Reset()
@@ -82,8 +82,11 @@ func TestReportStoreCoalescesConcurrentColdRequests(t *testing.T) {
 	if got := store.Snapshot().Entries; got != 1 {
 		t.Fatalf("L1 entries = %d, want 1", got)
 	}
-	if got := store.WorkSnapshot(); got.Completed != 1 || !got.Ready {
-		t.Fatalf("work snapshot = %+v, want one completed and ready", got)
+	if got := store.Snapshot(); got.Builds != 1 || got.Misses != callers || got.InFlight != 0 {
+		t.Fatalf("L1 build accounting = %+v, want one build and %d misses", got, callers)
+	}
+	if got := store.WorkSnapshot(); got.Completed != 1 || !got.Ready || got.ReadyAt == nil {
+		t.Fatalf("work snapshot = %+v, want one completed with readyAt", got)
 	}
 }
 
@@ -106,8 +109,15 @@ func TestWorkSetCountsUniqueMaterializedKeys(t *testing.T) {
 	if _, err := store.Get(context.Background(), 3); err != nil {
 		t.Fatalf("Get(3): %v", err)
 	}
-	if got := store.WorkSnapshot(); got.Completed != 3 || !got.Ready {
+	if got := store.WorkSnapshot(); got.Completed != 3 || !got.Ready || got.ReadyAt == nil {
 		t.Fatalf("completed work snapshot = %+v", got)
+	}
+	readyAt := *store.WorkSnapshot().ReadyAt
+	if _, err := store.Get(context.Background(), 3); err != nil {
+		t.Fatalf("duplicate Get(3): %v", err)
+	}
+	if got := store.WorkSnapshot(); got.ReadyAt == nil || !got.ReadyAt.Equal(readyAt) {
+		t.Fatalf("readyAt changed after duplicate request: before %v, after %v", readyAt, got.ReadyAt)
 	}
 	if _, err := store.Get(context.Background(), 4); err != nil {
 		t.Fatalf("Get(4) after ready: %v", err)

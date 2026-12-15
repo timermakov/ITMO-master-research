@@ -23,19 +23,31 @@ type traceFile struct {
 }
 
 type workSnapshot struct {
-	Required  int  `json:"required"`
-	Completed int  `json:"completed"`
-	Ready     bool `json:"ready"`
+	Required  int        `json:"required"`
+	Completed int        `json:"completed"`
+	Ready     bool       `json:"ready"`
+	ReadyAt   *time.Time `json:"readyAt,omitempty"`
+}
+
+type l1Snapshot struct {
+	Entries  int   `json:"entries"`
+	Bytes    int64 `json:"bytes"`
+	Hits     int64 `json:"hits"`
+	Misses   int64 `json:"misses"`
+	Builds   int64 `json:"builds"`
+	InFlight int   `json:"inFlight"`
 }
 
 type stateSnapshot struct {
-	L1 struct {
-		Entries int   `json:"entries"`
-		Bytes   int64 `json:"bytes"`
-		Hits    int64 `json:"hits"`
-		Misses  int64 `json:"misses"`
-	} `json:"l1"`
+	L1   l1Snapshot   `json:"l1"`
 	Work workSnapshot `json:"work"`
+}
+
+type stateSample struct {
+	ObservedAt time.Time     `json:"observedAt"`
+	ElapsedNs  int64         `json:"elapsedNs"`
+	State      stateSnapshot `json:"state"`
+	Error      string        `json:"error,omitempty"`
 }
 
 type reportPayload struct {
@@ -55,34 +67,42 @@ type metrics struct {
 	P50Ms          float64        `json:"p50Ms"`
 	P95Ms          float64        `json:"p95Ms"`
 	P99Ms          float64        `json:"p99Ms"`
+	CacheHits      int            `json:"cacheHits"`
+	CacheMisses    int            `json:"cacheMisses"`
+	CacheUnknown   int            `json:"cacheUnknown"`
+	CacheHitShare  float64        `json:"cacheHitShare"`
 	Errors         map[string]int `json:"errors,omitempty"`
-	ColdBuilds     int            `json:"coldBuilds,omitempty"`
+	ColdResponses  int            `json:"coldResponses,omitempty"`
 	ColdBuildP50Ms float64        `json:"coldBuildP50Ms,omitempty"`
 	ColdBuildP95Ms float64        `json:"coldBuildP95Ms,omitempty"`
 }
 
 type result struct {
-	Protocol       string       `json:"protocol"`
-	RunID          string       `json:"runId"`
-	Mode           string       `json:"mode"`
-	RPS            int          `json:"rps"`
-	Clients        int          `json:"clients"`
-	TraceName      string       `json:"traceName"`
-	TraceSHA256    string       `json:"traceSha256"`
-	WorkItems      int          `json:"workItems"`
-	StartedAt      time.Time    `json:"startedAt"`
-	GitCommit      string       `json:"gitCommit"`
-	GitDirty       bool         `json:"gitDirty"`
-	GoVersion      string       `json:"goVersion"`
-	Valid          bool         `json:"valid"`
-	Message        string       `json:"message,omitempty"`
-	ReadyMs        int64        `json:"readyMs"`
-	Work           workSnapshot `json:"work"`
-	L1             any          `json:"l1"`
-	Primary        metrics      `json:"primary"`
-	WarmProbe      metrics      `json:"warmProbe"`
-	RequestsFile   string       `json:"requestsFile"`
-	RequestsSHA256 string       `json:"requestsSha256"`
+	Protocol        string       `json:"protocol"`
+	RunID           string       `json:"runId"`
+	Mode            string       `json:"mode"`
+	RPS             int          `json:"rps"`
+	Clients         int          `json:"clients"`
+	TraceName       string       `json:"traceName"`
+	TraceSHA256     string       `json:"traceSha256"`
+	WorkItems       int          `json:"workItems"`
+	StartedAt       time.Time    `json:"startedAt"`
+	GitCommit       string       `json:"gitCommit"`
+	GitDirty        bool         `json:"gitDirty"`
+	GoVersion       string       `json:"goVersion"`
+	Valid           bool         `json:"valid"`
+	Message         string       `json:"message,omitempty"`
+	ReadyMs         int64        `json:"readyMs"`
+	ReadyNs         int64        `json:"readyNs"`
+	ObservedReadyMs int64        `json:"observedReadyMs"`
+	Work            workSnapshot `json:"work"`
+	L1              l1Snapshot   `json:"l1"`
+	Primary         metrics      `json:"primary"`
+	WarmProbe       metrics      `json:"warmProbe"`
+	RequestsFile    string       `json:"requestsFile"`
+	RequestsSHA256  string       `json:"requestsSha256"`
+	StatesFile      string       `json:"statesFile"`
+	StatesSHA256    string       `json:"statesSha256"`
 }
 
 func main() {
@@ -193,14 +213,16 @@ func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, ser
 	}()
 	start := time.Now()
 	close(startSignal)
-	readyAt, message := waitReady(client, target, start, maxReady)
+	readyAt, observedReadyAt, stateSamples, message := waitReady(client, target, start, maxReady)
 	for _, attacker := range attackers {
 		attacker.Stop()
 	}
-	primary := <-results
+	allPrimary := <-results
 	res.Valid = !readyAt.IsZero()
 	if res.Valid {
+		res.ReadyNs = readyAt.Sub(start).Nanoseconds()
 		res.ReadyMs = readyAt.Sub(start).Milliseconds()
+		res.ObservedReadyMs = observedReadyAt.Sub(start).Milliseconds()
 	}
 	res.Message = message
 	state, stateErr := getState(client, target)
@@ -210,8 +232,9 @@ func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, ser
 	res.Work = state.Work
 	res.L1 = state.L1
 	attackDuration := time.Since(start)
+	primary := allPrimary
 	if res.Valid {
-		primary = startedBefore(primary, readyAt)
+		primary = startedBefore(allPrimary, readyAt)
 		attackDuration = readyAt.Sub(start)
 	}
 	res.Primary = summarize(primary, attackDuration.Seconds())
@@ -223,7 +246,7 @@ func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, ser
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		return err
 	}
-	records := requestRecords(primary, readyAt, res.Valid)
+	records := requestRecords(allPrimary, readyAt, res.Valid)
 	records = append(records, probeRecords...)
 	requestsName := strings.TrimSuffix(filepath.Base(out), filepath.Ext(out)) + ".requests.json"
 	rawData, err := json.MarshalIndent(map[string]any{"runId": res.RunID, "records": records}, "", "  ")
@@ -236,6 +259,17 @@ func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, ser
 	}
 	res.RequestsFile = requestsName
 	res.RequestsSHA256 = fmt.Sprintf("%x", sha256.Sum256(rawData))
+	statesName := strings.TrimSuffix(filepath.Base(out), filepath.Ext(out)) + ".states.json"
+	statesData, err := json.MarshalIndent(map[string]any{"runId": res.RunID, "records": stateSamples}, "", "  ")
+	if err != nil {
+		return err
+	}
+	statesData = append(statesData, '\n')
+	if err := os.WriteFile(filepath.Join(filepath.Dir(out), statesName), statesData, 0o644); err != nil {
+		return err
+	}
+	res.StatesFile = statesName
+	res.StatesSHA256 = fmt.Sprintf("%x", sha256.Sum256(statesData))
 	data, err := json.MarshalIndent(res, "", "  ")
 	if err != nil {
 		return err

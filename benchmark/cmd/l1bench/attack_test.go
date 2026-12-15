@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -31,8 +32,11 @@ func TestSummarizeIncludesLatencyErrorsAndColdBuild(t *testing.T) {
 	if got.OfferedRPS != 1 || got.P50Ms != 1 || got.P99Ms != 3 {
 		t.Fatalf("latency/rate summary = %+v", got)
 	}
-	if got.ColdBuilds != 1 || got.ColdBuildP50Ms != 2 || got.ColdBuildP95Ms != 2 {
+	if got.ColdResponses != 1 || got.ColdBuildP50Ms != 2 || got.ColdBuildP95Ms != 2 {
 		t.Fatalf("cold build summary = %+v", got)
+	}
+	if got.CacheHits != 0 || got.CacheMisses != 1 || got.CacheUnknown != 1 || got.CacheHitShare != 0 {
+		t.Fatalf("cache summary = %+v", got)
 	}
 }
 
@@ -92,5 +96,26 @@ func TestResetSessionExplicitlyResetsBeforeConfiguring(t *testing.T) {
 	}
 	if len(paths) != 2 || paths[0] != "/reset" || paths[1] != "/session" {
 		t.Fatalf("request sequence = %v, want [/reset /session]", paths)
+	}
+}
+
+func TestWaitReadyUsesServerTimestampAndStoresSamples(t *testing.T) {
+	start := time.Now().Add(-100 * time.Millisecond)
+	serverReadyAt := start.Add(25 * time.Millisecond)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"l1":   map[string]any{"entries": 2, "hits": 3, "misses": 2, "builds": 2},
+			"work": map[string]any{"required": 2, "completed": 2, "ready": true, "readyAt": serverReadyAt},
+		})
+	}))
+	defer server.Close()
+
+	readyAt, observedAt, samples, message := waitReady(server.Client(), server.URL, start, time.Second)
+	if message != "" || !readyAt.Equal(serverReadyAt) {
+		t.Fatalf("readyAt = %v, want %v, message = %q", readyAt, serverReadyAt, message)
+	}
+	if observedAt.Before(readyAt) || len(samples) != 1 || samples[0].State.L1.Builds != 2 {
+		t.Fatalf("observedAt = %v, samples = %+v", observedAt, samples)
 	}
 }

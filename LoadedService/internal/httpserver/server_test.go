@@ -33,7 +33,7 @@ func TestSessionIsIdempotentAndResetIsExplicit(t *testing.T) {
 		t.Fatalf("duplicate session status = %d", status)
 	}
 	state := readState(t, testServer.URL)
-	if state.L1.Entries != 1 || state.L1.Hits != 0 || state.L1.Misses != 1 {
+	if state.L1.Entries != 1 || state.L1.Hits != 0 || state.L1.Misses != 1 || state.L1.Builds != 1 || state.L1.InFlight != 0 {
 		t.Fatalf("duplicate session changed L1: %+v", state.L1)
 	}
 	if state.Work.Required != 2 || state.Work.Completed != 1 || state.Work.Ready {

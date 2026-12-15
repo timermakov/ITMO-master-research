@@ -161,17 +161,28 @@ func distributeRate(clients, rps int) []int {
 	return rates
 }
 
-func waitReady(client *http.Client, target string, start time.Time, timeout time.Duration) (time.Time, string) {
+func waitReady(client *http.Client, target string, start time.Time, timeout time.Duration) (time.Time, time.Time, []stateSample, string) {
 	deadline := start.Add(timeout)
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
+	samples := make([]stateSample, 0, 128)
 	for {
+		observedAt := time.Now()
 		state, err := getState(client, target)
+		sample := stateSample{ObservedAt: observedAt.UTC(), ElapsedNs: observedAt.Sub(start).Nanoseconds(), State: state}
+		if err != nil {
+			sample.Error = err.Error()
+		}
+		samples = append(samples, sample)
 		if err == nil && state.Work.Ready {
-			return time.Now(), ""
+			readyAt := observedAt
+			if state.Work.ReadyAt != nil {
+				readyAt = *state.Work.ReadyAt
+			}
+			return readyAt, observedAt, samples, ""
 		}
 		if time.Now().After(deadline) {
-			return time.Time{}, "work set was not ready before timeout"
+			return time.Time{}, time.Time{}, samples, "work set was not ready before timeout"
 		}
 		<-ticker.C
 	}
@@ -249,7 +260,7 @@ func warmProbe(client *http.Client, target string, ids []int64, count int) (metr
 			BodyAvailable: true, CacheHit: true, BuildNs: payload.BuildNs, InMeasurement: true,
 		})
 	}
-	return metrics{Requests: count, OK: count, P50Ms: percentile(latencies, .50), P95Ms: percentile(latencies, .95), P99Ms: percentile(latencies, .99)}, records, nil
+	return metrics{Requests: count, OK: count, CacheHits: count, CacheHitShare: 1, P50Ms: percentile(latencies, .50), P95Ms: percentile(latencies, .95), P99Ms: percentile(latencies, .99)}, records, nil
 }
 
 func startedBefore(results []vegeta.Result, end time.Time) []vegeta.Result {
@@ -287,16 +298,30 @@ func summarize(results []vegeta.Result, durationSec float64) metrics {
 		}
 		if len(result.Body) > 0 {
 			var payload reportPayload
-			if json.Unmarshal(result.Body, &payload) == nil && !payload.CacheHit && payload.BuildNs > 0 {
-				builds = append(builds, float64(payload.BuildNs)/1e6)
+			if json.Unmarshal(result.Body, &payload) == nil {
+				if payload.CacheHit {
+					m.CacheHits++
+				} else {
+					m.CacheMisses++
+					if payload.BuildNs > 0 {
+						builds = append(builds, float64(payload.BuildNs)/1e6)
+					}
+				}
+			} else {
+				m.CacheUnknown++
 			}
+		} else {
+			m.CacheUnknown++
 		}
 	}
-	m.ColdBuilds = len(builds)
+	m.ColdResponses = len(builds)
 	m.ColdBuildP50Ms = percentile(builds, .50)
 	m.ColdBuildP95Ms = percentile(builds, .95)
 	if m.Requests > 0 {
 		m.ErrorShare = float64(m.Failed) / float64(m.Requests)
+	}
+	if known := m.CacheHits + m.CacheMisses; known > 0 {
+		m.CacheHitShare = float64(m.CacheHits) / float64(known)
 	}
 	if durationSec > 0 {
 		m.OfferedRPS = float64(m.Requests) / durationSec

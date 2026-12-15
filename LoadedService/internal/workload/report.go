@@ -22,10 +22,12 @@ type ReportResult struct {
 }
 
 type L1Snapshot struct {
-	Entries int   `json:"entries"`
-	Bytes   int64 `json:"bytes"`
-	Hits    int64 `json:"hits"`
-	Misses  int64 `json:"misses"`
+	Entries  int   `json:"entries"`
+	Bytes    int64 `json:"bytes"`
+	Hits     int64 `json:"hits"`
+	Misses   int64 `json:"misses"`
+	Builds   int64 `json:"builds"`
+	InFlight int   `json:"inFlight"`
 }
 
 type reportCall struct {
@@ -43,9 +45,11 @@ type ReportStore struct {
 	bytes      int64
 	hits       int64
 	misses     int64
+	builds     int64
 	generation uint64
 	required   map[int64]struct{}
 	completed  int
+	readyAt    time.Time
 }
 
 func NewReportStore(source *EventSource) *ReportStore {
@@ -86,8 +90,12 @@ func (s *ReportStore) Get(ctx context.Context, clientID int64) (ReportResult, er
 		if _, exists := s.cache[clientID]; !exists {
 			s.cache[clientID] = call.result.Report
 			s.bytes += reportBytes(call.result.Report)
+			s.builds++
 			if _, required := s.required[clientID]; required {
 				s.completed++
+				if s.completed == len(s.required) && s.readyAt.IsZero() {
+					s.readyAt = time.Now()
+				}
 			}
 		}
 		if current := s.inFlight[clientID]; current == call {
@@ -109,8 +117,10 @@ func (s *ReportStore) Reset() {
 	s.bytes = 0
 	s.hits = 0
 	s.misses = 0
+	s.builds = 0
 	s.completed = 0
 	s.required = make(map[int64]struct{})
+	s.readyAt = time.Time{}
 }
 
 var ErrWorkSetConflict = errors.New("work set is already configured; reset before starting a different session")
@@ -139,6 +149,9 @@ func (s *ReportStore) SetWorkSet(clientIDs []int64) error {
 			s.completed++
 		}
 	}
+	if s.completed == len(next) {
+		s.readyAt = time.Now()
+	}
 	return nil
 }
 
@@ -155,26 +168,35 @@ func sameWorkSet(a, b map[int64]struct{}) bool {
 }
 
 type WorkSnapshot struct {
-	Required  int  `json:"required"`
-	Completed int  `json:"completed"`
-	Ready     bool `json:"ready"`
+	Required  int        `json:"required"`
+	Completed int        `json:"completed"`
+	Ready     bool       `json:"ready"`
+	ReadyAt   *time.Time `json:"readyAt,omitempty"`
 }
 
 func (s *ReportStore) WorkSnapshot() WorkSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	required := len(s.required)
-	return WorkSnapshot{
+	snapshot := WorkSnapshot{
 		Required:  required,
 		Completed: s.completed,
 		Ready:     required > 0 && s.completed == required,
 	}
+	if !s.readyAt.IsZero() {
+		readyAt := s.readyAt
+		snapshot.ReadyAt = &readyAt
+	}
+	return snapshot
 }
 
 func (s *ReportStore) Snapshot() L1Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return L1Snapshot{Entries: len(s.cache), Bytes: s.bytes, Hits: s.hits, Misses: s.misses}
+	return L1Snapshot{
+		Entries: len(s.cache), Bytes: s.bytes, Hits: s.hits, Misses: s.misses,
+		Builds: s.builds, InFlight: len(s.inFlight),
+	}
 }
 
 func (s *ReportStore) build(clientID int64) ReportResult {

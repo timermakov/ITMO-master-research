@@ -97,7 +97,7 @@ def load_rows(base, trace_hash=None, require_raw=False):
     config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
     slo = config.get("slo") or {"p99Ms": 50, "errorShare": .05, "offeredRatio": .95}
     for path in sorted(base.glob("rps*/*.json")):
-        if path.name.endswith(".requests.json"):
+        if path.name.endswith((".requests.json", ".states.json")):
             continue
         data = json.loads(path.read_text(encoding="utf-8"))
         errors = validate_run(data, trace_hash)

@@ -3,6 +3,7 @@ package clientroute
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -407,5 +408,38 @@ func TestPrimaryReusesConnection(t *testing.T) {
 		} else if address != first {
 			t.Fatalf("request %d used %s, want reused connection %s", i+1, address, first)
 		}
+	}
+}
+
+func TestTransportPreservesPrimaryResponseBody(t *testing.T) {
+	const payload = `{"report":{"clientID":7,"samples":100,"p50":42},"cacheHit":true}`
+	active := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(payload))
+	}))
+	defer active.Close()
+
+	src := newFakeSource()
+	c := newTestClient(t, src, Config{})
+	src.instCh <- map[string]warmkit.InstanceRecord{
+		"active-1": {Addr: addrOf(active), State: warmkit.StateActive, Role: "active"},
+	}
+	src.mirrorCh <- warmkit.MirrorConfig{}
+	if err := c.WaitReady(context.Background()); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "http://clientroute/report?clientID=7", nil)
+	resp, err := (Transport{Client: c}).RoundTrip(req)
+	if err != nil {
+		t.Fatalf("RoundTrip: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	if string(body) != payload || resp.ContentLength != int64(len(payload)) {
+		t.Fatalf("body = %q, contentLength = %d", body, resp.ContentLength)
 	}
 }
