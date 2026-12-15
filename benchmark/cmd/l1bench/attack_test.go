@@ -10,6 +10,13 @@ import (
 	vegeta "github.com/tsenart/vegeta/v12/lib"
 )
 
+func TestMirrorConfigRatio(t *testing.T) {
+	cfg := mirrorConfig(.25)
+	if !cfg.Enabled || cfg.Ratio != .25 || cfg.ActiveInstanceID != "active-1" || cfg.TargetInstanceID != "warmup-1" {
+		t.Fatalf("mirror config = %+v", cfg)
+	}
+}
+
 func TestDistributeRatePreservesTotal(t *testing.T) {
 	got := distributeRate(4, 50)
 	want := []int{13, 13, 12, 12}

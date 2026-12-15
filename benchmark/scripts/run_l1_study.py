@@ -96,7 +96,7 @@ def sample_resources(stop, path):
             stop.wait(1)
 
 
-def run_series(out, name, k, n, m, rps_grid, modes, seeds, reps, hold, open_rps=False):
+def run_series(out, name, k, n, m, rps_grid, modes, seeds, reps, hold, open_rps=False, mirror_ratio=1.0, max_ready=60):
     started = time.monotonic()
     for seed in seeds:
         base = out / name / f"seed{seed}"
@@ -116,6 +116,8 @@ def run_series(out, name, k, n, m, rps_grid, modes, seeds, reps, hold, open_rps=
             "DWSS_L1_MODES": modes,
             "DWSS_L1_REPS": str(reps),
             "DWSS_L1_HOLD_SEC": str(hold),
+            "DWSS_L1_MIRROR_RATIO": str(mirror_ratio),
+            "DWSS_L1_MAX_READY_SEC": str(max_ready),
             "DWSS_L1_RPS_START": "50",
             "DWSS_L1_RPS_STEP": "100",
             "DWSS_L1_MAX_RPS": "0",
@@ -139,6 +141,7 @@ def run_series(out, name, k, n, m, rps_grid, modes, seeds, reps, hold, open_rps=
             "completedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "name": name, "seed": seed, "K": k, "N": n, "M": m,
             "rpsGrid": rps_grid, "openRps": open_rps, "modes": modes, "reps": reps, "holdSec": hold,
+            "mirrorRatio": mirror_ratio, "maxReadySec": max_ready,
             "elapsedSec": round(time.monotonic() - started, 3), "path": str(base),
         }
         with (out / "study-progress.jsonl").open("a", encoding="utf-8") as target:
@@ -155,13 +158,14 @@ def write_manifest(out, payload):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("stage", choices=("screening", "matrices"))
+    parser.add_argument("stage", choices=("screening", "matrices", "ratio"))
     parser.add_argument("--out", required=True)
     parser.add_argument("--k", type=int, default=0)
     parser.add_argument("--hold", type=float, default=10)
     parser.add_argument("--seeds", default="42,43,44")
     parser.add_argument("--stages", default="c,b,e,a")
     parser.add_argument("--modes", default="c")
+    parser.add_argument("--ratios", default="0.1,0.25,0.5,0.75,1.0")
     args = parser.parse_args()
     out = Path(args.out)
     if not out.is_absolute():
@@ -173,6 +177,19 @@ def main():
         for k in (1000, 5000, 20000, 80000):
             configure_k(k, out)
             run_series(out, f"screening/k{k}", k, 10000, 1000, [1000], args.modes, [42], 3, args.hold)
+        return
+
+    if args.stage == "ratio":
+        if args.k <= 0:
+            raise SystemExit("--k is required for ratio")
+        ratios = [float(value) for value in args.ratios.split(",")]
+        if any(value <= 0 or value > 1 for value in ratios):
+            raise SystemExit("ratios must be in (0, 1]")
+        write_manifest(out, {"stage": "ratio", "K": args.k, "N": 10000, "M": 1000, "RPS": [1000], "ratios": ratios, "seeds": seeds, "modes": "p,c", "reps": 1, "holdSec": args.hold, "maxReadySec": 240})
+        configure_k(args.k, out)
+        for ratio in ratios:
+            label = str(ratio).replace(".", "p")
+            run_series(out, f"ratio/r{label}", args.k, 10000, 1000, [1000], "p,c", seeds, 1, args.hold, mirror_ratio=ratio, max_ready=240)
         return
 
     if args.k <= 0:

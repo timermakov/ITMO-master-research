@@ -12,6 +12,9 @@ def validate_run(data, trace_hash=None):
     errors = []
     if data.get("protocol") != "l1-mvp-2":
         errors.append("protocol")
+    mirror_ratio = data.get("mirrorRatio", 1.0)
+    if mirror_ratio <= 0 or mirror_ratio > 1:
+        errors.append("mirror_ratio")
     valid = bool(data.get("valid"))
     if not valid and not data.get("message"):
         errors.append("invalid_reason")
@@ -205,6 +208,7 @@ def load_rows(base, trace_hash=None, require_raw=False):
             "steadyOfferedRps": steady.get("offeredRps", 0), "steadyErrorShare": steady.get("errorShare", 0),
             "steadyCacheHitShare": steady.get("cacheHitShare", 0), "trafficReadyMs": data.get("trafficReadyMs", 0),
             "drainMs": data.get("drainMs", 0), "trafficReady": data.get("trafficReady", False), "holdSec": data.get("holdSec", 0),
+            "mirrorRatio": data.get("mirrorRatio", 1.0),
             "requestsPath": str(requests_path.relative_to(base)) if data.get("requestsFile") else "",
             "statesPath": str(states_path.relative_to(base)) if data.get("statesFile") else "",
             "sloFailed": (not data["valid"] or not data.get("trafficReady", True) or slo_metrics["errorShare"] >= slo["errorShare"] or slo_metrics["p99Ms"] >= slo["p99Ms"] or slo_metrics["offeredRps"] < slo["offeredRatio"] * rps),

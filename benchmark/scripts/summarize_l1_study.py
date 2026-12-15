@@ -65,16 +65,17 @@ def load_study(root):
             "stage": parts[0], "group": "/".join(parts[1:-1]), "series": str(relative),
             "seed": sampling.get("seed"), "N": sampling.get("keySpace"), "M": sampling.get("sampleSize"),
             "K": config.get("eventsPerClient"), "holdSec": config.get("holdSec"),
+            "mirrorRatio": config.get("mirrorRatio", 1.0),
         }
         configs.append(dict(metadata, gitCommit=config.get("gitCommit"), path=str(relative)))
         for run in analysis["runs"]:
             runs.append(dict(metadata, **run))
     grouped = defaultdict(list)
     for run in runs:
-        key = tuple(run[name] for name in ("stage", "group", "N", "M", "K", "rps", "mode"))
+        key = tuple(run[name] for name in ("stage", "group", "N", "M", "K", "mirrorRatio", "rps", "mode"))
         grouped[key].append(run)
     for key, values in sorted(grouped.items()):
-        point = dict(zip(("stage", "group", "N", "M", "K", "rps", "mode"), key))
+        point = dict(zip(("stage", "group", "N", "M", "K", "mirrorRatio", "rps", "mode"), key))
         point["runs"] = len(values)
         point["seeds"] = sorted({value["seed"] for value in values})
         for field in FIELDS:

@@ -98,6 +98,7 @@ type result struct {
 	DrainMs         int64        `json:"drainMs"`
 	TrafficReadyMs  int64        `json:"trafficReadyMs"`
 	TrafficReady    bool         `json:"trafficReady"`
+	MirrorRatio     float64      `json:"mirrorRatio"`
 	HoldSec         float64      `json:"holdSec"`
 	Work            workSnapshot `json:"work"`
 	L1              l1Snapshot   `json:"l1"`
@@ -117,7 +118,7 @@ func main() {
 		activeURL, warmupURL, proxyURL, coordURL string
 		zk, service                              string
 		rps, clients, probe                      int
-		probeSLOMs                               float64
+		probeSLOMs, mirrorRatio                  float64
 		maxReady, drainTimeout, timeout, hold    time.Duration
 	}
 	flag.StringVar(&cfg.mode, "mode", "", "control, p, or c")
@@ -133,26 +134,27 @@ func main() {
 	flag.IntVar(&cfg.clients, "clients", 4, "logical clients")
 	flag.IntVar(&cfg.probe, "probe", 20, "warm direct probe requests")
 	flag.Float64Var(&cfg.probeSLOMs, "probe-slo-ms", 100, "warm probe P99 SLO in milliseconds")
+	flag.Float64Var(&cfg.mirrorRatio, "mirror-ratio", 1, "shadow mirror ratio in (0, 1]")
 	flag.DurationVar(&cfg.maxReady, "max-ready", 60*time.Second, "maximum time to ready")
 	flag.DurationVar(&cfg.drainTimeout, "drain-timeout", 10*time.Second, "maximum time to drain report builds")
 	flag.DurationVar(&cfg.hold, "hold", 0, "steady-state load duration after readiness")
 	flag.DurationVar(&cfg.timeout, "timeout", 10*time.Second, "request timeout")
 	flag.Parse()
-	if err := run(cfg.mode, cfg.tracePath, cfg.out, cfg.activeURL, cfg.warmupURL, cfg.proxyURL, cfg.coordURL, cfg.zk, cfg.service, cfg.rps, cfg.clients, cfg.probe, cfg.probeSLOMs, cfg.maxReady, cfg.drainTimeout, cfg.hold, cfg.timeout); err != nil {
+	if err := run(cfg.mode, cfg.tracePath, cfg.out, cfg.activeURL, cfg.warmupURL, cfg.proxyURL, cfg.coordURL, cfg.zk, cfg.service, cfg.rps, cfg.clients, cfg.probe, cfg.probeSLOMs, cfg.mirrorRatio, cfg.maxReady, cfg.drainTimeout, cfg.hold, cfg.timeout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, service string, rps, clients, probe int, probeSLOMs float64, maxReady, drainTimeout, hold, timeout time.Duration) error {
+func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, service string, rps, clients, probe int, probeSLOMs, mirrorRatio float64, maxReady, drainTimeout, hold, timeout time.Duration) error {
 	if mode != "control" && mode != "p" && mode != "c" {
 		return fmt.Errorf("mode must be control, p, or c")
 	}
 	if rps < 1 || clients < 1 || clients > rps || probe < 0 || out == "" {
 		return fmt.Errorf("invalid rps, clients, probe, or out")
 	}
-	if hold < 0 || drainTimeout <= 0 || probeSLOMs <= 0 {
-		return fmt.Errorf("invalid hold, drain timeout, or probe SLO")
+	if hold < 0 || drainTimeout <= 0 || probeSLOMs <= 0 || mirrorRatio <= 0 || mirrorRatio > 1 {
+		return fmt.Errorf("invalid hold, drain timeout, probe SLO, or mirror ratio")
 	}
 	traceBytes, err := os.ReadFile(tracePath)
 	if err != nil {
@@ -193,7 +195,7 @@ func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, ser
 		return fmt.Errorf("reset target session: %w", err)
 	}
 	if mode == "p" || mode == "c" {
-		if err := coord.MirrorConfig(coordURL, mirrorConfig()); err != nil {
+		if err := coord.MirrorConfig(coordURL, mirrorConfig(mirrorRatio)); err != nil {
 			return fmt.Errorf("enable mirroring: %w", err)
 		}
 	}
@@ -205,7 +207,7 @@ func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, ser
 		Mode: mode, RPS: rps, Clients: clients,
 		TraceName: trace.Name, TraceSHA256: fmt.Sprintf("%x", sha256.Sum256(traceBytes)),
 		WorkItems: len(trace.ClientIDs), StartedAt: startedAt, GitCommit: commit,
-		GitDirty: dirty, GoVersion: runtime.Version(), HoldSec: hold.Seconds(),
+		GitDirty: dirty, GoVersion: runtime.Version(), HoldSec: hold.Seconds(), MirrorRatio: mirrorRatio,
 	}
 	baseURL := warmupURL
 	switch mode {
@@ -348,9 +350,9 @@ func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, ser
 	return nil
 }
 
-func mirrorConfig() warmkit.MirrorConfig {
+func mirrorConfig(ratio float64) warmkit.MirrorConfig {
 	return warmkit.MirrorConfig{
-		Enabled: true, Ratio: 1, ActiveInstanceID: "active-1", TargetInstanceID: "warmup-1",
+		Enabled: true, Ratio: ratio, ActiveInstanceID: "active-1", TargetInstanceID: "warmup-1",
 	}
 }
 

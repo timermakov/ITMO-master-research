@@ -20,6 +20,7 @@ clients=${DWSS_L1_CLIENTS:-4}
 probe=${DWSS_L1_PROBE:-20}
 max_ready=${DWSS_L1_MAX_READY_SEC:-60}
 hold=${DWSS_L1_HOLD_SEC:-10}
+mirror_ratio=${DWSS_L1_MIRROR_RATIO:-1.0}
 rps_start=${DWSS_L1_RPS_START:-50}
 rps_step=${DWSS_L1_RPS_STEP:-100}
 max_rps=${DWSS_L1_MAX_RPS:-0}
@@ -68,6 +69,7 @@ config = {
     'repetitions': int(sys.argv[7]), 'clients': int(sys.argv[8]),
     'modes': os.environ.get('DWSS_L1_MODES', 'control,p,c').split(','),
     'holdSec': float(os.environ.get('DWSS_L1_HOLD_SEC', '10')),
+    'mirrorRatio': float(os.environ.get('DWSS_L1_MIRROR_RATIO', '1.0')),
     'eventsPerClient': int(os.environ.get('DWSS_EVENTS_PER_CLIENT', '20000')),
     'reportStatistic': 'p50',
     'stopOnSlo': os.environ.get('DWSS_L1_STOP_ON_SLO', '1') == '1',
@@ -104,7 +106,7 @@ run_rps() {
                 -active "$DWSS_BENCH_ACTIVE_URL" -warmup "$DWSS_BENCH_WARMUP_URL" \
                 -proxy "$DWSS_BENCH_PROXY_URL" -coord "$DWSS_BENCH_COORD_URL" \
                 -zk "127.0.0.1:${DWSS_ZK_CLIENT_PORT:-2181}" -service "$DWSS_SERVICE_NAME" \
-                -probe "$probe" -probe-slo-ms "$slo_p99_ms" -max-ready "${max_ready}s" \
+                -probe "$probe" -probe-slo-ms "$slo_p99_ms" -mirror-ratio "$mirror_ratio" -max-ready "${max_ready}s" \
                 -drain-timeout 10s -hold "${hold}s" -timeout 10s
             sleep 2
         done
