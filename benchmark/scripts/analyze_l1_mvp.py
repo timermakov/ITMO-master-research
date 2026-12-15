@@ -223,7 +223,7 @@ def write_figures(rows, aggregates, out_dir):
     import matplotlib.pyplot as plt
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    labels = {"control": "Контроль", "p": "Маршрут P", "c": "Маршрут C"}
+    labels = {"control": "Контроль", "p": "Прокси-маршрут", "c": "Клиентское зеркалирование"}
     colors = {"control": "#4c78a8", "p": "#f58518", "c": "#54a24b"}
     rps_values = sorted({row["rps"] for row in rows})
     figures = []

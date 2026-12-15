@@ -11,7 +11,7 @@ from collections import defaultdict
 from pathlib import Path
 
 MODES = ("control", "p", "c")
-MODE_LABELS = {"control": "Контроль", "p": "Маршрут P", "c": "Маршрут C"}
+MODE_LABELS = {"control": "Контроль", "p": "Прокси-маршрут", "c": "Клиентское зеркалирование"}
 COLORS = {"control": "#4c78a8", "p": "#f58518", "c": "#54a24b"}
 FIELDS = (
     "readyMs", "observedReadyMs", "observationDelayMs", "p50Ms", "p95Ms", "p99Ms",

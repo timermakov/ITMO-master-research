@@ -13,7 +13,7 @@ from analyze_v4 import load_runs, mark_shared_environment_issues
 
 plt.rcParams.update({"font.size": 9, "figure.dpi": 160})
 COLORS = {"d": "#4c78a8", "p": "#f58518", "c": "#54a24b"}
-LABELS = {"d": "Direct", "p": "Маршрут P", "c": "Маршрут C"}
+LABELS = {"d": "Direct", "p": "Прокси-маршрут", "c": "Клиентское зеркалирование"}
 
 
 def medians(runs, field):
