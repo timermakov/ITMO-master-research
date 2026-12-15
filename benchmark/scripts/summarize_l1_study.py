@@ -3,7 +3,9 @@ import argparse
 import csv
 import hashlib
 import json
+import math
 import random
+import re
 import statistics
 from collections import defaultdict
 from pathlib import Path
@@ -194,6 +196,42 @@ def write_figures(root, points, out):
     (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def memory_mib(value):
+    amount = value.split("/", 1)[0].strip()
+    match = re.fullmatch(r"([0-9.]+)\s*([A-Za-z]+)", amount)
+    if not match:
+        raise ValueError(f"unsupported memory value: {value}")
+    number, unit = match.groups()
+    factor = {"B": 1 / 1024 / 1024, "KiB": 1 / 1024, "MiB": 1, "GiB": 1024}
+    return float(number) * factor[unit]
+
+
+def load_resources(root):
+    grouped = defaultdict(list)
+    for path in root.rglob("docker-stats.jsonl"):
+        series = str(path.parent.relative_to(root))
+        with path.open(encoding="utf-8") as source:
+            for line in source:
+                try:
+                    record = json.loads(line)
+                    sample = record["sample"]
+                    cpu = float(sample["CPUPerc"].rstrip("%"))
+                    memory = memory_mib(sample["MemUsage"])
+                    grouped[(series, sample["Name"])].append((cpu, memory))
+                except (ValueError, KeyError, TypeError):
+                    continue
+    rows = []
+    for (series, container), values in sorted(grouped.items()):
+        cpus = sorted(value[0] for value in values)
+        rows.append({
+            "series": series, "container": container, "samples": len(values),
+            "cpuMeanPct": statistics.mean(cpus), "cpuMaxPct": max(cpus),
+            "cpuP95Pct": cpus[max(0, math.ceil(.95 * len(cpus)) - 1)],
+            "memoryMaxMiB": max(value[1] for value in values),
+        })
+    return rows
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("roots", nargs="+")
@@ -202,16 +240,19 @@ def main():
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     all_runs, all_points, failures, configs = [], [], {}, []
+    all_resources = []
     for root_arg in args.roots:
         root = Path(root_arg)
         runs, points, current_failures, current_configs = load_study(root)
         all_runs.extend(runs)
         all_points.extend(points)
+        all_resources.extend(load_resources(root))
         failures.update({str(root / key): value for key, value in current_failures.items()})
         configs.extend(current_configs)
     (out / "validation.json").write_text(json.dumps({"series": len(configs), "runs": len(all_runs), "failures": failures}, ensure_ascii=False, indent=2), encoding="utf-8")
     write_csv(out / "study-runs.csv", all_runs)
     write_csv(out / "study-points.csv", all_points)
+    write_csv(out / "study-resources.csv", all_resources)
     for stage, name in [
         ("screening", "screening-k.csv"), ("b-ratio", "ratio-grid.csv"),
         ("c-n-independence", "n-independence.csv"), ("e-m-rps", "m-rps-grid.csv"), ("a-rps", "open-rps.csv"),
