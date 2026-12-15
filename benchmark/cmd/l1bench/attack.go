@@ -36,14 +36,18 @@ type requestRecord struct {
 	InMeasurement bool      `json:"inMeasurement"`
 }
 
-func requestRecords(results []vegeta.Result, readyAt time.Time, valid bool) []requestRecord {
+func requestRecords(results []vegeta.Result, phase string, readyAt time.Time, valid bool) []requestRecord {
 	records := make([]requestRecord, 0, len(results))
 	for _, result := range results {
+		inMeasurement := valid && result.Latency > 0
+		if phase == "primary" {
+			inMeasurement = inMeasurement && result.Timestamp.Before(readyAt)
+		}
 		record := requestRecord{
-			Phase: "primary", StartedAt: result.Timestamp, CompletedAt: result.End(),
+			Phase: phase, StartedAt: result.Timestamp, CompletedAt: result.End(),
 			LatencyNs: result.Latency.Nanoseconds(), Code: result.Code, Error: result.Error,
 			URL: result.URL, BytesIn: result.BytesIn, BytesOut: result.BytesOut,
-			InMeasurement: valid && result.Timestamp.Before(readyAt) && result.Latency > 0,
+			InMeasurement: inMeasurement,
 		}
 		if parsed, err := url.Parse(result.URL); err == nil {
 			record.ClientID, _ = strconv.ParseInt(parsed.Query().Get("clientID"), 10, 64)
@@ -183,6 +187,29 @@ func waitReady(client *http.Client, target string, start time.Time, timeout time
 		}
 		if time.Now().After(deadline) {
 			return time.Time{}, time.Time{}, samples, "work set was not ready before timeout"
+		}
+		<-ticker.C
+	}
+}
+
+func waitDrained(client *http.Client, target string, start time.Time, timeout time.Duration) (bool, []stateSample) {
+	deadline := time.Now().Add(timeout)
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	samples := make([]stateSample, 0, 32)
+	for {
+		observedAt := time.Now()
+		state, err := getState(client, target)
+		sample := stateSample{ObservedAt: observedAt.UTC(), ElapsedNs: observedAt.Sub(start).Nanoseconds(), State: state}
+		if err != nil {
+			sample.Error = err.Error()
+		}
+		samples = append(samples, sample)
+		if err == nil && state.L1.InFlight == 0 {
+			return true, samples
+		}
+		if time.Now().After(deadline) {
+			return false, samples
 		}
 		<-ticker.C
 	}

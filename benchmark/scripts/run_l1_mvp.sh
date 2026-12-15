@@ -6,6 +6,9 @@ cd "$root"
 set -a
 . ./.env.local
 set +a
+if [[ -n "${DWSS_STUDY_EVENTS_PER_CLIENT:-}" ]]; then
+    export DWSS_EVENTS_PER_CLIENT=$DWSS_STUDY_EVENTS_PER_CLIENT
+fi
 cd benchmark
 
 go build -o ../bin/l1bench ./cmd/l1bench
@@ -16,15 +19,21 @@ reps=${DWSS_L1_REPS:-3}
 clients=${DWSS_L1_CLIENTS:-4}
 probe=${DWSS_L1_PROBE:-20}
 max_ready=${DWSS_L1_MAX_READY_SEC:-60}
+hold=${DWSS_L1_HOLD_SEC:-10}
 rps_start=${DWSS_L1_RPS_START:-50}
 rps_step=${DWSS_L1_RPS_STEP:-100}
 max_rps=${DWSS_L1_MAX_RPS:-0}
+rps_grid=${DWSS_L1_RPS_GRID:-}
+modes_csv=${DWSS_L1_MODES:-control,p,c}
+stop_on_slo=${DWSS_L1_STOP_ON_SLO:-1}
 sample_seed=${DWSS_L1_SAMPLE_SEED:-42}
 key_space=${DWSS_L1_KEY_SPACE:-1000}
 sample_size=${DWSS_L1_SAMPLE_SIZE:-100}
 slo_p99_ms=${DWSS_L1_SLO_P99_MS:-100}
 slo_error_share=${DWSS_L1_SLO_ERROR_SHARE:-0.05}
 slo_offered_ratio=${DWSS_L1_SLO_OFFERED_RATIO:-0.90}
+slo_min_failures=${DWSS_L1_SLO_MIN_FAILURES:-$((reps < 2 ? reps : 2))}
+IFS=',' read -r -a base_modes <<< "$modes_csv"
 export GOMAXPROCS=${DWSS_BENCH_GOMAXPROCS:-4}
 
 if [[ -n "${DWSS_L1_TRACE:-}" ]]; then
@@ -48,14 +57,21 @@ PY
 fi
 
 python - "$base" "$series_id" "$trace" "$rps_start" "$rps_step" "$max_rps" "$reps" "$clients" "$slo_p99_ms" "$slo_error_share" "$slo_offered_ratio" <<'PY'
-import datetime, hashlib, json, pathlib, subprocess, sys
+import datetime, hashlib, json, os, pathlib, subprocess, sys
 base, series_id, trace = pathlib.Path(sys.argv[1]), sys.argv[2], pathlib.Path(sys.argv[3])
 config = {
     'seriesId': series_id,
     'startedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(),
     'trace': str(trace), 'traceSha256': hashlib.sha256(trace.read_bytes()).hexdigest(),
     'rpsGrid': {'start': int(sys.argv[4]), 'step': int(sys.argv[5]), 'max': int(sys.argv[6])},
+    'fixedRpsGrid': [int(value) for value in os.environ.get('DWSS_L1_RPS_GRID', '').split(',') if value],
     'repetitions': int(sys.argv[7]), 'clients': int(sys.argv[8]),
+    'modes': os.environ.get('DWSS_L1_MODES', 'control,p,c').split(','),
+    'holdSec': float(os.environ.get('DWSS_L1_HOLD_SEC', '10')),
+    'eventsPerClient': int(os.environ.get('DWSS_EVENTS_PER_CLIENT', '20000')),
+    'reportStatistic': 'p50',
+    'stopOnSlo': os.environ.get('DWSS_L1_STOP_ON_SLO', '1') == '1',
+    'sloMinFailures': int(os.environ.get('DWSS_L1_SLO_MIN_FAILURES', str(min(2, int(sys.argv[7]))))),
     'slo': {'p99Ms': float(sys.argv[9]), 'errorShare': float(sys.argv[10]), 'offeredRatio': float(sys.argv[11])},
     'gitCommit': subprocess.check_output(['git', 'rev-parse', '--short', 'HEAD'], text=True).strip(),
 }
@@ -66,14 +82,16 @@ if 'sampling' in trace_data:
 print(json.dumps(config, ensure_ascii=False))
 PY
 
-rps=$rps_start
-stop_reason="maximum RPS reached"
-measured_rps=()
-while true; do
+run_rps() {
+    local rps=$1
+    local rep mode i
     measured_rps+=("$rps")
     for ((rep=1; rep<=reps; rep++)); do
-        modes=(control p c)
-        if ((rep % 2 == 0)); then modes=(c p control); fi
+        modes=("${base_modes[@]}")
+        if ((rep % 2 == 0)); then
+            modes=()
+            for ((i=${#base_modes[@]}-1; i>=0; i--)); do modes+=("${base_modes[$i]}"); done
+        fi
         for mode in "${modes[@]}"; do
             out="$base/rps$rps/r$rep-$mode.json"
             if [[ -f "$out" ]]; then
@@ -86,41 +104,61 @@ while true; do
                 -active "$DWSS_BENCH_ACTIVE_URL" -warmup "$DWSS_BENCH_WARMUP_URL" \
                 -proxy "$DWSS_BENCH_PROXY_URL" -coord "$DWSS_BENCH_COORD_URL" \
                 -zk "127.0.0.1:${DWSS_ZK_CLIENT_PORT:-2181}" -service "$DWSS_SERVICE_NAME" \
-                -probe "$probe" -max-ready "${max_ready}s" -timeout 10s
+                -probe "$probe" -probe-slo-ms "$slo_p99_ms" -max-ready "${max_ready}s" \
+                -drain-timeout 10s -hold "${hold}s" -timeout 10s
             sleep 2
         done
     done
-    if ! python - "$base" "$rps" "$reps" "$slo_p99_ms" "$slo_error_share" "$slo_offered_ratio" <<'PY'
+}
+
+stop_reason="maximum RPS reached"
+measured_rps=()
+if [[ -n "$rps_grid" ]]; then
+    IFS=',' read -r -a fixed_rps <<< "$rps_grid"
+    for rps in "${fixed_rps[@]}"; do run_rps "$rps"; done
+    stop_reason="fixed RPS grid completed"
+else
+    rps=$rps_start
+    while true; do
+        run_rps "$rps"
+        if ((stop_on_slo == 1)); then
+            if ! python - "$base" "$rps" "$reps" "$slo_p99_ms" "$slo_error_share" "$slo_offered_ratio" "$modes_csv" "$slo_min_failures" <<'PY'
 import json, pathlib, sys
 base, rps, reps = pathlib.Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
 slo_p99_ms, slo_error_share, slo_offered_ratio = float(sys.argv[4]), float(sys.argv[5]), float(sys.argv[6])
+modes = sys.argv[7].split(',')
+min_failures = int(sys.argv[8])
 failed = {}
-for mode in ('control', 'p', 'c'):
+for mode in modes:
     values = []
     for rep in range(1, reps + 1):
         path = base / f'rps{rps}' / f'r{rep}-{mode}.json'
         data = json.loads(path.read_text(encoding='utf-8'))
+        measured = data.get('steady') if data.get('holdSec', 0) > 0 and data.get('steady', {}).get('requests', 0) else data['primary']
         bad = (
-            not data['valid'] or data['primary']['errorShare'] >= slo_error_share
-            or data['primary']['p99Ms'] >= slo_p99_ms
-            or data['primary']['offeredRps'] < slo_offered_ratio * rps
+            not data['valid'] or not data.get('trafficReady', False)
+            or measured['errorShare'] >= slo_error_share
+            or measured['p99Ms'] >= slo_p99_ms
+            or measured['offeredRps'] < slo_offered_ratio * rps
         )
         values.append(bad)
     failed[mode] = values
     print(f'RPS={rps} mode={mode} SLO failures={values}')
-if all(sum(values) >= 2 for values in failed.values()):
+if all(sum(values) >= min_failures for values in failed.values()):
     sys.exit(1)
 PY
-    then
-        echo "[l1] all modes violated SLO in at least two runs at $rps RPS; stop"
-        stop_reason="all modes violated SLO at $rps RPS"
-        break
-    fi
-    if ((max_rps > 0 && rps >= max_rps)); then
-        break
-    fi
-    if ((rps == 50)); then rps=100; else rps=$((rps + rps_step)); fi
-done
+            then
+                echo "[l1] all modes violated SLO in at least $slo_min_failures runs at $rps RPS; stop"
+                stop_reason="all modes violated SLO at $rps RPS"
+                break
+            fi
+        fi
+        if ((max_rps > 0 && rps >= max_rps)); then
+            break
+        fi
+        if ((rps == 50)); then rps=100; else rps=$((rps + rps_step)); fi
+    done
+fi
 
 python - "$base" "$stop_reason" "${measured_rps[@]}" <<'PY'
 import datetime, json, pathlib, sys

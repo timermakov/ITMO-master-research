@@ -95,9 +95,15 @@ type result struct {
 	ReadyMs         int64        `json:"readyMs"`
 	ReadyNs         int64        `json:"readyNs"`
 	ObservedReadyMs int64        `json:"observedReadyMs"`
+	DrainMs         int64        `json:"drainMs"`
+	TrafficReadyMs  int64        `json:"trafficReadyMs"`
+	TrafficReady    bool         `json:"trafficReady"`
+	HoldSec         float64      `json:"holdSec"`
 	Work            workSnapshot `json:"work"`
 	L1              l1Snapshot   `json:"l1"`
+	FinalL1         l1Snapshot   `json:"finalL1"`
 	Primary         metrics      `json:"primary"`
+	Steady          metrics      `json:"steady"`
 	WarmProbe       metrics      `json:"warmProbe"`
 	RequestsFile    string       `json:"requestsFile"`
 	RequestsSHA256  string       `json:"requestsSha256"`
@@ -111,7 +117,8 @@ func main() {
 		activeURL, warmupURL, proxyURL, coordURL string
 		zk, service                              string
 		rps, clients, probe                      int
-		maxReady, timeout                        time.Duration
+		probeSLOMs                               float64
+		maxReady, drainTimeout, timeout, hold    time.Duration
 	}
 	flag.StringVar(&cfg.mode, "mode", "", "control, p, or c")
 	flag.StringVar(&cfg.tracePath, "trace", "", "JSON trace with clientIDs")
@@ -125,21 +132,27 @@ func main() {
 	flag.IntVar(&cfg.rps, "rps", 0, "total requests per second")
 	flag.IntVar(&cfg.clients, "clients", 4, "logical clients")
 	flag.IntVar(&cfg.probe, "probe", 20, "warm direct probe requests")
+	flag.Float64Var(&cfg.probeSLOMs, "probe-slo-ms", 100, "warm probe P99 SLO in milliseconds")
 	flag.DurationVar(&cfg.maxReady, "max-ready", 60*time.Second, "maximum time to ready")
+	flag.DurationVar(&cfg.drainTimeout, "drain-timeout", 10*time.Second, "maximum time to drain report builds")
+	flag.DurationVar(&cfg.hold, "hold", 0, "steady-state load duration after readiness")
 	flag.DurationVar(&cfg.timeout, "timeout", 10*time.Second, "request timeout")
 	flag.Parse()
-	if err := run(cfg.mode, cfg.tracePath, cfg.out, cfg.activeURL, cfg.warmupURL, cfg.proxyURL, cfg.coordURL, cfg.zk, cfg.service, cfg.rps, cfg.clients, cfg.probe, cfg.maxReady, cfg.timeout); err != nil {
+	if err := run(cfg.mode, cfg.tracePath, cfg.out, cfg.activeURL, cfg.warmupURL, cfg.proxyURL, cfg.coordURL, cfg.zk, cfg.service, cfg.rps, cfg.clients, cfg.probe, cfg.probeSLOMs, cfg.maxReady, cfg.drainTimeout, cfg.hold, cfg.timeout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, service string, rps, clients, probe int, maxReady, timeout time.Duration) error {
+func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, service string, rps, clients, probe int, probeSLOMs float64, maxReady, drainTimeout, hold, timeout time.Duration) error {
 	if mode != "control" && mode != "p" && mode != "c" {
 		return fmt.Errorf("mode must be control, p, or c")
 	}
 	if rps < 1 || clients < 1 || clients > rps || probe < 0 || out == "" {
 		return fmt.Errorf("invalid rps, clients, probe, or out")
+	}
+	if hold < 0 || drainTimeout <= 0 || probeSLOMs <= 0 {
+		return fmt.Errorf("invalid hold, drain timeout, or probe SLO")
 	}
 	traceBytes, err := os.ReadFile(tracePath)
 	if err != nil {
@@ -192,7 +205,7 @@ func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, ser
 		Mode: mode, RPS: rps, Clients: clients,
 		TraceName: trace.Name, TraceSHA256: fmt.Sprintf("%x", sha256.Sum256(traceBytes)),
 		WorkItems: len(trace.ClientIDs), StartedAt: startedAt, GitCommit: commit,
-		GitDirty: dirty, GoVersion: runtime.Version(),
+		GitDirty: dirty, GoVersion: runtime.Version(), HoldSec: hold.Seconds(),
 	}
 	baseURL := warmupURL
 	switch mode {
@@ -218,6 +231,10 @@ func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, ser
 		attacker.Stop()
 	}
 	allPrimary := <-results
+	for _, closeClient := range closers {
+		closeClient()
+	}
+	closers = nil
 	res.Valid = !readyAt.IsZero()
 	if res.Valid {
 		res.ReadyNs = readyAt.Sub(start).Nanoseconds()
@@ -238,16 +255,60 @@ func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, ser
 		attackDuration = readyAt.Sub(start)
 	}
 	res.Primary = summarize(primary, attackDuration.Seconds())
+	drainStart := time.Now()
+	drained, drainSamples := waitDrained(client, target, start, drainTimeout)
+	res.DrainMs = time.Since(drainStart).Milliseconds()
+	stateSamples = append(stateSamples, drainSamples...)
 	warm, probeRecords, err := warmProbe(client, target, trace.ClientIDs, probe)
 	if err != nil {
 		return fmt.Errorf("warm probe: %w", err)
 	}
 	res.WarmProbe = warm
+	res.TrafficReady = res.Valid && drained && warm.Failed == 0 && warm.P99Ms < probeSLOMs
+	if res.TrafficReady {
+		res.TrafficReadyMs = time.Since(start).Milliseconds()
+	}
+	if !drained {
+		if res.Message != "" {
+			res.Message += "; "
+		}
+		res.Message += "report builds did not drain before timeout"
+	}
+
+	records := requestRecords(allPrimary, "primary", readyAt, res.Valid)
+	records = append(records, probeRecords...)
+	if hold > 0 && res.Valid {
+		steadySignal := make(chan struct{})
+		steadyAttackers, steadyClosers, steadyResults, err := startAttacks(mode, baseURL, trace.ClientIDs, rps, clients, timeout, zk, service, activeURL, warmupURL, steadySignal)
+		if err != nil {
+			return fmt.Errorf("start steady attacks: %w", err)
+		}
+		defer func() {
+			for _, closeClient := range steadyClosers {
+				closeClient()
+			}
+		}()
+		close(steadySignal)
+		time.Sleep(hold)
+		for _, attacker := range steadyAttackers {
+			attacker.Stop()
+		}
+		steady := <-steadyResults
+		res.Steady = summarize(steady, hold.Seconds())
+		records = append(records, requestRecords(steady, "steady", time.Time{}, true)...)
+		for _, closeClient := range steadyClosers {
+			closeClient()
+		}
+		steadyClosers = nil
+	}
+	if finalState, err := getState(client, target); err == nil {
+		res.FinalL1 = finalState.L1
+	} else {
+		res.FinalL1 = res.L1
+	}
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		return err
 	}
-	records := requestRecords(allPrimary, readyAt, res.Valid)
-	records = append(records, probeRecords...)
 	requestsName := strings.TrimSuffix(filepath.Base(out), filepath.Ext(out)) + ".requests.json"
 	rawData, err := json.MarshalIndent(map[string]any{"runId": res.RunID, "records": records}, "", "  ")
 	if err != nil {

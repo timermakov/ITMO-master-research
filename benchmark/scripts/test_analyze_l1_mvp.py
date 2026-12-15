@@ -27,7 +27,7 @@ class AnalyzeL1MVPTest(unittest.TestCase):
         self.assertIn("work_set", validate_run(data))
 
     def test_aggregate_keeps_range_and_mean_ci(self):
-        row = {"rps": 50, "mode": "control", "readyMs": 2000, "offeredRps": 50, "p50Ms": 2, "p95Ms": 4, "p99Ms": 5, "errorShare": 0, "warmProbeP99Ms": 1, "coldBuildP50Ms": 2, "sloFailed": False}
+        row = {"rps": 50, "mode": "control", "readyMs": 2000, "offeredRps": 50, "p50Ms": 2, "p95Ms": 4, "p99Ms": 5, "errorShare": 0, "warmProbeP99Ms": 1, "coldBuildP50Ms": 2, "steadyP50Ms": 1, "steadyP95Ms": 2, "steadyP99Ms": 3, "sloFailed": False}
         other = dict(row, readyMs=3000, p99Ms=15)
         result = aggregate([row, other])[0]
         self.assertEqual(result["readyMsMedian"], 2500)
@@ -50,10 +50,11 @@ class AnalyzeL1MVPTest(unittest.TestCase):
         ]
         raw = json.dumps({"runId": "run-1", "records": records}).encode()
         data["requestsSha256"] = hashlib.sha256(raw).hexdigest()
-        errors, latencies, count = validate_raw(data, raw)
+        errors, latencies, count, steady_latencies = validate_raw(data, raw)
         self.assertEqual(errors, [])
         self.assertEqual(latencies, [1, 2])
         self.assertEqual(count, 3)
+        self.assertEqual(steady_latencies, [])
         data["requestsSha256"] = "bad"
         self.assertIn("raw_hash", validate_raw(data, raw)[0])
 

@@ -55,7 +55,7 @@ func TestRequestRecordsPreserveRawRequestData(t *testing.T) {
 		Timestamp: start, Latency: 2 * time.Millisecond, Code: http.StatusOK,
 		URL: "http://service/report?clientID=42", Body: []byte(`{"cacheHit":false,"buildNs":1500000}`),
 	}}
-	records := requestRecords(results, start.Add(time.Second), true)
+	records := requestRecords(results, "primary", start.Add(time.Second), true)
 	if len(records) != 1 {
 		t.Fatalf("records = %d, want 1", len(records))
 	}
@@ -74,7 +74,7 @@ func TestZeroLatencyResultIsPreservedButNotMeasured(t *testing.T) {
 	if got := startedBefore(results, now.Add(time.Second)); len(got) != 0 {
 		t.Fatalf("zero-latency result entered measurement window")
 	}
-	records := requestRecords(results, now.Add(time.Second), true)
+	records := requestRecords(results, "primary", now.Add(time.Second), true)
 	if len(records) != 1 || records[0].InMeasurement {
 		t.Fatalf("raw zero-latency record = %+v", records)
 	}

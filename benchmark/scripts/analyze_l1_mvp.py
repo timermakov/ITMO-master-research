@@ -39,6 +39,11 @@ def validate_run(data, trace_hash=None):
         errors.append("warm_probe")
     if data.get("warmProbe", {}).get("requests") != data.get("warmProbe", {}).get("cacheHits"):
         errors.append("warm_probe_cache")
+    if data.get("holdSec", 0) > 0 and data.get("steady", {}).get("requests", 0) <= 0:
+        errors.append("steady_missing")
+    steady = data.get("steady") or {}
+    if steady and steady.get("requests", 0) != steady.get("cacheHits", 0) + steady.get("cacheMisses", 0) + steady.get("cacheUnknown", 0):
+        errors.append("steady_cache_counts")
     return errors
 
 
@@ -49,16 +54,19 @@ def validate_raw(data, raw_bytes):
     try:
         payload = json.loads(raw_bytes)
     except (ValueError, UnicodeDecodeError):
-        return ["raw_json"], [], 0
+        return ["raw_json"], [], 0, []
     if payload.get("runId") != data.get("runId"):
         errors.append("raw_run_id")
     records = payload.get("records") or []
     primary_count = sum(record.get("phase") == "primary" and record.get("inMeasurement") for record in records)
     probe_count = sum(record.get("phase") == "warm_probe" for record in records)
+    steady_count = sum(record.get("phase") == "steady" and record.get("inMeasurement") for record in records)
     if primary_count != data.get("primary", {}).get("requests"):
         errors.append("raw_primary_count")
     if probe_count != data.get("warmProbe", {}).get("requests"):
         errors.append("raw_probe_count")
+    if steady_count != data.get("steady", {}).get("requests", 0):
+        errors.append("raw_steady_count")
     if any(not record.get("startedAt") or not record.get("completedAt") or record.get("latencyNs", 0) < 0 for record in records):
         errors.append("raw_timestamps")
     measured = [record for record in records if record.get("phase") == "primary" and record.get("inMeasurement")]
@@ -69,7 +77,12 @@ def validate_raw(data, raw_bytes):
     if [cache_hits, cache_misses, cache_unknown] != [primary.get("cacheHits", 0), primary.get("cacheMisses", 0), primary.get("cacheUnknown", 0)]:
         errors.append("raw_cache_counts")
     latencies = [record["latencyNs"] / 1e6 for record in measured if record.get("latencyNs", 0) > 0 and record.get("code") == 200 and not record.get("error")]
-    return errors, latencies, len(records)
+    steady_latencies = [
+        record["latencyNs"] / 1e6 for record in records
+        if record.get("phase") == "steady" and record.get("inMeasurement")
+        and record.get("latencyNs", 0) > 0 and record.get("code") == 200 and not record.get("error")
+    ]
+    return errors, latencies, len(records), steady_latencies
 
 
 def validate_states(data, raw_bytes):
@@ -109,7 +122,8 @@ def aggregate(rows):
     output = []
     fields = [
         "readyMs", "observedReadyMs", "observationDelayMs", "offeredRps", "p99Ms", "errorShare", "warmProbeP99Ms",
-        "coldBuildP50Ms", "primaryCacheHitShare", "targetCacheHitShare",
+        "coldBuildP50Ms", "primaryCacheHitShare", "targetCacheHitShare", "steadyCacheHitShare",
+        "steadyP99Ms", "steadyOfferedRps", "steadyErrorShare", "trafficReadyMs", "drainMs",
     ]
     for (rps, mode), values in sorted(groups.items()):
         item = {"rps": rps, "mode": mode, "runs": len(values)}
@@ -119,6 +133,10 @@ def aggregate(rows):
             item[field + "Min"] = min(series)
             item[field + "Max"] = max(series)
         for field in ("p50Ms", "p95Ms", "p99Ms"):
+            series = [value[field] for value in values]
+            item[field + "Mean"] = statistics.mean(series)
+            item[field + "CI95"] = bootstrap_mean_ci(series)
+        for field in ("steadyP50Ms", "steadyP95Ms", "steadyP99Ms"):
             series = [value[field] for value in values]
             item[field + "Mean"] = statistics.mean(series)
             item[field + "CI95"] = bootstrap_mean_ci(series)
@@ -139,13 +157,14 @@ def load_rows(base, trace_hash=None, require_raw=False):
         data = json.loads(path.read_text(encoding="utf-8"))
         errors = validate_run(data, trace_hash)
         latencies = []
+        steady_latencies = []
         raw_count = 0
         state_count = 0
         states = []
         requests_path = path.parent / data.get("requestsFile", "")
         if data.get("requestsFile") and requests_path.exists():
             raw_bytes = requests_path.read_bytes()
-            raw_errors, latencies, raw_count = validate_raw(data, raw_bytes)
+            raw_errors, latencies, raw_count, steady_latencies = validate_raw(data, raw_bytes)
             errors.extend(raw_errors)
         elif require_raw:
             errors.append("raw_missing")
@@ -164,6 +183,9 @@ def load_rows(base, trace_hash=None, require_raw=False):
         l1 = data["l1"]
         target_known = l1["hits"] + l1["misses"]
         target_hit_share = l1["hits"] / target_known if target_known else 0
+        steady = data.get("steady") or {}
+        has_steady = steady.get("requests", 0) > 0
+        slo_metrics = steady if has_steady else primary
         rows.append({
             "path": str(path.relative_to(base)), "rps": rps, "mode": data["mode"],
             "gitCommit": data["gitCommit"], "traceSha256": data["traceSha256"], "workItems": data["workItems"],
@@ -176,10 +198,14 @@ def load_rows(base, trace_hash=None, require_raw=False):
             "primaryCacheUnknown": primary["cacheUnknown"], "primaryCacheHitShare": primary["cacheHitShare"],
             "targetHits": l1["hits"], "targetMisses": l1["misses"], "targetBuilds": l1["builds"],
             "targetCacheHitShare": target_hit_share,
+            "steadyP50Ms": steady.get("p50Ms", 0), "steadyP95Ms": steady.get("p95Ms", 0), "steadyP99Ms": steady.get("p99Ms", 0),
+            "steadyOfferedRps": steady.get("offeredRps", 0), "steadyErrorShare": steady.get("errorShare", 0),
+            "steadyCacheHitShare": steady.get("cacheHitShare", 0), "trafficReadyMs": data.get("trafficReadyMs", 0),
+            "drainMs": data.get("drainMs", 0), "trafficReady": data.get("trafficReady", False), "holdSec": data.get("holdSec", 0),
             "requestsPath": str(requests_path.relative_to(base)) if data.get("requestsFile") else "",
             "statesPath": str(states_path.relative_to(base)) if data.get("statesFile") else "",
-            "sloFailed": (not data["valid"] or primary["errorShare"] >= slo["errorShare"] or primary["p99Ms"] >= slo["p99Ms"] or primary["offeredRps"] < slo["offeredRatio"] * rps),
-            "_latenciesMs": latencies, "_states": states,
+            "sloFailed": (not data["valid"] or not data.get("trafficReady", True) or slo_metrics["errorShare"] >= slo["errorShare"] or slo_metrics["p99Ms"] >= slo["p99Ms"] or slo_metrics["offeredRps"] < slo["offeredRatio"] * rps),
+            "_latenciesMs": latencies, "_steadyLatenciesMs": steady_latencies, "_states": states,
         })
     return rows, failures
 
@@ -208,6 +234,8 @@ def write_figures(rows, aggregates, out_dir):
     for name, field, ylabel, title, log_scale in [
         ("ready", "readyMsMedian", "Время готовности, мс", "Построение рабочего набора W", False),
         ("primary_p99", "p99MsMedian", "Response time P99, мс (лог. шкала)", "Сквозное время ответа основного потока", True),
+        ("steady_p99", "steadyP99MsMedian", "Response time P99, мс (лог. шкала)", "Steady-фаза после Ready", True),
+        ("traffic_ready", "trafficReadyMsMedian", "Время до ReadyForTraffic, мс", "Готовность после дренирования и проб", False),
         ("warm_probe", "warmProbeP99MsMedian", "Response time P99, мс", "Тёплые ответы после готовности", False),
         ("offered_rps", "offeredRpsMedian", "Фактический RPS", "Фактический темп запросов", False),
     ]:
@@ -215,7 +243,10 @@ def write_figures(rows, aggregates, out_dir):
         for mode in ("control", "p", "c"):
             points = sorted((item for item in aggregates if item["mode"] == mode), key=lambda item: item["rps"])
             ax.plot([item["rps"] for item in points], [item[field] for item in points], marker="o", label=labels[mode], color=colors[mode])
-            raw_field = {"readyMsMedian": "readyMs", "p99MsMedian": "p99Ms", "warmProbeP99MsMedian": "warmProbeP99Ms", "offeredRpsMedian": "offeredRps"}[field]
+            raw_field = {
+                "readyMsMedian": "readyMs", "p99MsMedian": "p99Ms", "steadyP99MsMedian": "steadyP99Ms",
+                "trafficReadyMsMedian": "trafficReadyMs", "warmProbeP99MsMedian": "warmProbeP99Ms", "offeredRpsMedian": "offeredRps",
+            }[field]
             for rps in rps_values:
                 for value in [row[raw_field] for row in rows if row["rps"] == rps and row["mode"] == mode]:
                     ax.scatter([rps], [value], color=colors[mode], alpha=.25, s=12)
@@ -252,10 +283,30 @@ def write_figures(rows, aggregates, out_dir):
     fig.suptitle("Средние квантили по прогонам и bootstrap 95 % CI")
     save(fig, out_dir / "latency_quantiles_ci.png")
 
-    fig, axes = plt.subplots(2, 1, figsize=(8, 8), sharex=True)
+    fig, axes = plt.subplots(3, 1, figsize=(9, 11), sharex=True)
+    for ax, field, label, log_scale in zip(axes, ("steadyP50Ms", "steadyP95Ms", "steadyP99Ms"), ("P50", "P95", "P99"), (False, False, True)):
+        for mode in ("control", "p", "c"):
+            points = sorted((item for item in aggregates if item["mode"] == mode), key=lambda item: item["rps"])
+            x = [item["rps"] for item in points]
+            means = [item[field + "Mean"] for item in points]
+            lows = [item[field + "CI95"][0] if item[field + "CI95"][0] is not None else item[field + "Mean"] for item in points]
+            highs = [item[field + "CI95"][1] if item[field + "CI95"][1] is not None else item[field + "Mean"] for item in points]
+            ax.plot(x, means, marker="o", label=labels[mode], color=colors[mode])
+            ax.fill_between(x, lows, highs, color=colors[mode], alpha=.16)
+        ax.set_ylabel(f"Steady {label}, мс")
+        ax.grid(alpha=.25)
+        if log_scale:
+            ax.set_yscale("log")
+        ax.legend()
+    axes[-1].set_xlabel("Заданный RPS")
+    fig.suptitle("Steady-фаза: средние квантили и bootstrap 95 % CI")
+    save(fig, out_dir / "steady_latency_quantiles_ci.png")
+
+    fig, axes = plt.subplots(3, 1, figsize=(9, 10), sharex=True)
     for ax, field, title in [
         (axes[0], "primaryCacheHitShareMedian", "Cache hit share основного потока"),
         (axes[1], "targetCacheHitShareMedian", "Cache hit share прогреваемого экземпляра"),
+        (axes[2], "steadyCacheHitShareMedian", "Cache hit share steady-фазы"),
     ]:
         for mode in ("control", "p", "c"):
             points = sorted((item for item in aggregates if item["mode"] == mode), key=lambda item: item["rps"])
@@ -302,6 +353,30 @@ def write_figures(rows, aggregates, out_dir):
         ax.grid(alpha=.25)
         ax.legend()
         save(fig, tail_dir / f"rps{rps}.png")
+
+    steady_tail_dir = out_dir / "steady_tails"
+    steady_tail_dir.mkdir(exist_ok=True)
+    for rps in rps_values:
+        groups = {mode: [latency for row in rows if row["rps"] == rps and row["mode"] == mode for latency in row["_steadyLatenciesMs"]] for mode in ("control", "p", "c")}
+        all_values = [value for values in groups.values() for value in values]
+        if not all_values:
+            continue
+        low = max(min(all_values), .001)
+        high = max(all_values)
+        if high <= low:
+            high = low * 10
+        bins = [low * (high / low) ** (i / 59) for i in range(60)]
+        fig, ax = plt.subplots(figsize=(7.2, 4.2))
+        for mode in ("control", "p", "c"):
+            if groups[mode]:
+                ax.hist(groups[mode], bins=bins, histtype="step", linewidth=1.6, label=labels[mode], color=colors[mode])
+        ax.set_xscale("log")
+        ax.set_xlabel("Steady response time, мс (лог. шкала)")
+        ax.set_ylabel("Количество успешных запросов")
+        ax.set_title(f"Steady-распределение при {rps} RPS, все повторы")
+        ax.grid(alpha=.25)
+        ax.legend()
+        save(fig, steady_tail_dir / f"rps{rps}.png")
 
     states_dir = out_dir / "states"
     states_dir.mkdir(exist_ok=True)
@@ -363,12 +438,13 @@ def write_figures(rows, aggregates, out_dir):
     (out_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def write_ci_csv(aggregates, path):
+def write_ci_csv(aggregates, path, prefix=""):
     with path.open("w", encoding="utf-8", newline="") as target:
         writer = csv.writer(target)
         writer.writerow(["rps", "mode", "quantile", "runs", "meanMs", "ci95LowMs", "ci95HighMs"])
         for item in aggregates:
-            for field, quantile in (("p50Ms", "P50"), ("p95Ms", "P95"), ("p99Ms", "P99")):
+            for quantile in ("P50", "P95", "P99"):
+                field = prefix + quantile + "Ms" if prefix else quantile.lower() + "Ms"
                 low, high = item[field + "CI95"]
                 writer.writerow([item["rps"], item["mode"], quantile, item["runs"], item[field + "Mean"], low, high])
 
@@ -423,6 +499,7 @@ def main():
         writer.writeheader()
         writer.writerows(public_rows)
     write_ci_csv(aggregates, analysis / "latency_quantiles_ci.csv")
+    write_ci_csv(aggregates, analysis / "steady_latency_quantiles_ci.csv", prefix="steady")
     write_state_csv(rows, analysis / "state_samples.csv")
     if args.figures:
         write_figures(rows, aggregates, base / "figures")
