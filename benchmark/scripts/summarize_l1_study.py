@@ -162,6 +162,35 @@ def write_figures(root, points, out):
             fig.suptitle(title)
             finish(fig, f"{stem}-{suffix}.png")
 
+    ratio_points = [p for p in points if p["stage"] == "ratio"]
+    if ratio_points:
+        fig, axes = plt.subplots(3, 1, figsize=(9, 11), sharex=True)
+        for ax, field, ylabel in zip(axes, ("readyMs", "steadyP99Ms", "targetCacheHitShare"), ("T_warmed, мс", "Steady P99, мс", "Target cache hit share")):
+            for mode in ("p", "c"):
+                values = sorted((p for p in ratio_points if p["mode"] == mode), key=lambda p: p["mirrorRatio"])
+                ax.plot([p["mirrorRatio"] for p in values], [p[field + "Mean"] for p in values], marker="o", color=COLORS[mode], label=MODE_LABELS[mode])
+            ax.set_ylabel(ylabel)
+            ax.grid(alpha=.25)
+            ax.legend()
+        axes[-1].set_xlabel("Доля зеркалирования")
+        axes[0].set_title("Влияние доли зеркалирования при 1000 RPS")
+        finish(fig, "mirror-ratio.png")
+
+    multi_points = [p for p in points if p["stage"] == "multi-active"]
+    if multi_points:
+        fig, axes = plt.subplots(3, 1, figsize=(9, 11), sharex=True)
+        for ax, field, ylabel in zip(axes, ("readyMs", "steadyP99Ms", "targetCacheHitShare"), ("T_warmed, мс", "Steady P99, мс", "Target cache hit share")):
+            for mode in ("p", "c"):
+                for rps, style in ((1000, "-"), (2000, "--")):
+                    values = sorted((p for p in multi_points if p["mode"] == mode and p["rps"] == rps), key=lambda p: p["activeCount"])
+                    ax.plot([p["activeCount"] for p in values], [p[field + "Mean"] for p in values], marker="o", linestyle=style, color=COLORS[mode], label=f"{MODE_LABELS[mode]}, {rps} RPS")
+            ax.set_ylabel(ylabel)
+            ax.grid(alpha=.25)
+            ax.legend()
+        axes[-1].set_xlabel("Число active, общий RPS распределён между ними")
+        axes[0].set_title("Распределение основного потока между active")
+        finish(fig, "multi-active.png")
+
     independence = [p for p in points if p["stage"] == "c-n-independence"]
     if independence:
         fig, axes = plt.subplots(1, 2, figsize=(12, 4.5))
@@ -258,6 +287,7 @@ def main():
     for stage, name in [
         ("screening", "screening-k.csv"), ("b-ratio", "ratio-grid.csv"),
         ("c-n-independence", "n-independence.csv"), ("e-m-rps", "m-rps-grid.csv"), ("a-rps", "open-rps.csv"),
+        ("ratio", "mirror-ratio.csv"), ("multi-active", "multi-active.csv"),
     ]:
         write_csv(out / name, [p for p in all_points if p["stage"] == stage])
     (out / "study-configs.json").write_text(json.dumps(configs, ensure_ascii=False, indent=2), encoding="utf-8")
