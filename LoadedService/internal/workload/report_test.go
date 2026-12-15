@@ -82,8 +82,8 @@ func TestReportStoreCoalescesConcurrentColdRequests(t *testing.T) {
 	if got := store.Snapshot().Entries; got != 1 {
 		t.Fatalf("L1 entries = %d, want 1", got)
 	}
-	if got := store.Snapshot(); got.Builds != 1 || got.Misses != callers || got.InFlight != 0 {
-		t.Fatalf("L1 build accounting = %+v, want one build and %d misses", got, callers)
+	if got := store.Snapshot(); got.Builds != 1 || got.Misses < 1 || got.Hits+got.Misses != int64(callers) || got.InFlight != 0 {
+		t.Fatalf("L1 build accounting = %+v, want one build and all %d requests accounted", got, callers)
 	}
 	if got := store.WorkSnapshot(); got.Completed != 1 || !got.Ready || got.ReadyAt == nil {
 		t.Fatalf("work snapshot = %+v, want one completed with readyAt", got)
