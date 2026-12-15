@@ -255,20 +255,26 @@ func run(mode, tracePath, out, activeURL, warmupURL, proxyURL, coordURL, zk, ser
 		attackDuration = readyAt.Sub(start)
 	}
 	res.Primary = summarize(primary, attackDuration.Seconds())
-	drainStart := time.Now()
-	drained, drainSamples := waitDrained(client, target, start, drainTimeout)
-	res.DrainMs = time.Since(drainStart).Milliseconds()
-	stateSamples = append(stateSamples, drainSamples...)
-	warm, probeRecords, err := warmProbe(client, target, trace.ClientIDs, probe)
-	if err != nil {
-		return fmt.Errorf("warm probe: %w", err)
+	drained := false
+	var probeRecords []requestRecord
+	if res.Valid {
+		drainStart := time.Now()
+		var drainSamples []stateSample
+		drained, drainSamples = waitDrained(client, target, start, drainTimeout)
+		res.DrainMs = time.Since(drainStart).Milliseconds()
+		stateSamples = append(stateSamples, drainSamples...)
+		warm, records, err := warmProbe(client, target, trace.ClientIDs, probe)
+		if err != nil {
+			return fmt.Errorf("warm probe: %w", err)
+		}
+		res.WarmProbe = warm
+		probeRecords = records
 	}
-	res.WarmProbe = warm
-	res.TrafficReady = res.Valid && drained && warm.Failed == 0 && warm.P99Ms < probeSLOMs
+	res.TrafficReady = res.Valid && drained && res.WarmProbe.Failed == 0 && res.WarmProbe.P99Ms < probeSLOMs
 	if res.TrafficReady {
 		res.TrafficReadyMs = time.Since(start).Milliseconds()
 	}
-	if !drained {
+	if res.Valid && !drained {
 		if res.Message != "" {
 			res.Message += "; "
 		}

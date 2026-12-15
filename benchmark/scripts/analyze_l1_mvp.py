@@ -12,18 +12,21 @@ def validate_run(data, trace_hash=None):
     errors = []
     if data.get("protocol") != "l1-mvp-2":
         errors.append("protocol")
-    if not data.get("valid"):
-        errors.append("invalid")
+    valid = bool(data.get("valid"))
+    if not valid and not data.get("message"):
+        errors.append("invalid_reason")
     if data.get("gitDirty"):
         errors.append("git_dirty")
     work = data.get("work") or {}
-    if not work.get("ready") or work.get("completed") != data.get("workItems") or work.get("required") != data.get("workItems"):
+    if valid and (not work.get("ready") or work.get("completed") != data.get("workItems") or work.get("required") != data.get("workItems")):
         errors.append("work_set")
+    if not valid and work.get("ready"):
+        errors.append("invalid_ready")
     if work.get("ready") and not work.get("readyAt"):
         errors.append("ready_at")
-    if data.get("l1", {}).get("entries") != data.get("workItems"):
+    if valid and data.get("l1", {}).get("entries") != data.get("workItems"):
         errors.append("l1_entries")
-    if data.get("l1", {}).get("builds") != data.get("workItems"):
+    if valid and data.get("l1", {}).get("builds") != data.get("workItems"):
         errors.append("l1_builds")
     if trace_hash and data.get("traceSha256") != trace_hash:
         errors.append("trace_hash")
@@ -35,11 +38,11 @@ def validate_run(data, trace_hash=None):
         errors.append("latency_order")
     if primary.get("requests", 0) != primary.get("cacheHits", 0) + primary.get("cacheMisses", 0) + primary.get("cacheUnknown", 0):
         errors.append("primary_cache_counts")
-    if data.get("warmProbe", {}).get("failed") != 0:
+    if valid and data.get("warmProbe", {}).get("failed") != 0:
         errors.append("warm_probe")
-    if data.get("warmProbe", {}).get("requests") != data.get("warmProbe", {}).get("cacheHits"):
+    if valid and data.get("warmProbe", {}).get("requests") != data.get("warmProbe", {}).get("cacheHits"):
         errors.append("warm_probe_cache")
-    if data.get("holdSec", 0) > 0 and data.get("steady", {}).get("requests", 0) <= 0:
+    if valid and data.get("holdSec", 0) > 0 and data.get("steady", {}).get("requests", 0) <= 0:
         errors.append("steady_missing")
     steady = data.get("steady") or {}
     if steady and steady.get("requests", 0) != steady.get("cacheHits", 0) + steady.get("cacheMisses", 0) + steady.get("cacheUnknown", 0):
@@ -99,7 +102,7 @@ def validate_states(data, raw_bytes):
     elapsed = [record.get("elapsedNs", -1) for record in records]
     if any(value < 0 for value in elapsed) or elapsed != sorted(elapsed):
         errors.append("states_timestamps")
-    if not records or not records[-1].get("state", {}).get("work", {}).get("ready"):
+    if data.get("valid") and (not records or not records[-1].get("state", {}).get("work", {}).get("ready")):
         errors.append("states_final_ready")
     return errors, records
 

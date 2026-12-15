@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import threading
 import time
 import urllib.request
 
@@ -75,6 +76,26 @@ def analyze(base):
     )
 
 
+def sample_resources(stop, path):
+    with path.open("a", encoding="utf-8") as target:
+        while not stop.is_set():
+            observed_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            try:
+                output = subprocess.check_output(
+                    ["docker", "stats", "--no-stream", "--format", "{{json .}}",
+                     "deploy-loaded-service-active-1", "deploy-loaded-service-warmup-1",
+                     "deploy-mirror-proxy-1", "deploy-warmup-coordinator-1", "deploy-zookeeper-1"],
+                    cwd=ROOT, env=os.environ.copy(), text=True, stderr=subprocess.STDOUT, timeout=15,
+                )
+                for line in output.splitlines():
+                    if line.strip():
+                        target.write(json.dumps({"observedAt": observed_at, "sample": json.loads(line)}, ensure_ascii=False) + "\n")
+            except Exception as error:
+                target.write(json.dumps({"observedAt": observed_at, "error": str(error)}, ensure_ascii=False) + "\n")
+            target.flush()
+            stop.wait(1)
+
+
 def run_series(out, name, k, n, m, rps_grid, modes, seeds, reps, hold, open_rps=False):
     started = time.monotonic()
     for seed in seeds:
@@ -105,7 +126,14 @@ def run_series(out, name, k, n, m, rps_grid, modes, seeds, reps, hold, open_rps=
             env.pop("DWSS_L1_RPS_GRID", None)
         else:
             env["DWSS_L1_RPS_GRID"] = ",".join(str(value) for value in rps_grid)
-        command(["bash", "benchmark/scripts/run_l1_mvp.sh"], env, base / "runner.log")
+        stop_resources = threading.Event()
+        resource_thread = threading.Thread(target=sample_resources, args=(stop_resources, base / "docker-stats.jsonl"), daemon=True)
+        resource_thread.start()
+        try:
+            command(["bash", "benchmark/scripts/run_l1_mvp.sh"], env, base / "runner.log")
+        finally:
+            stop_resources.set()
+            resource_thread.join(timeout=20)
         analyze(base)
         progress = {
             "completedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -133,6 +161,7 @@ def main():
     parser.add_argument("--hold", type=float, default=10)
     parser.add_argument("--seeds", default="42,43,44")
     parser.add_argument("--stages", default="c,b,e,a")
+    parser.add_argument("--modes", default="c")
     args = parser.parse_args()
     out = Path(args.out)
     if not out.is_absolute():
@@ -140,10 +169,10 @@ def main():
     seeds = [int(value) for value in args.seeds.split(",")]
 
     if args.stage == "screening":
-        write_manifest(out, {"stage": "screening", "KGrid": [1000, 5000, 20000, 80000], "N": 10000, "M": 1000, "RPS": [1000], "modes": "c", "reps": 3, "seeds": [42], "holdSec": args.hold})
+        write_manifest(out, {"stage": "screening", "KGrid": [1000, 5000, 20000, 80000], "N": 10000, "M": 1000, "RPS": [1000], "modes": args.modes, "reps": 3, "seeds": [42], "holdSec": args.hold})
         for k in (1000, 5000, 20000, 80000):
             configure_k(k, out)
-            run_series(out, f"screening/k{k}", k, 10000, 1000, [1000], "c", [42], 3, args.hold)
+            run_series(out, f"screening/k{k}", k, 10000, 1000, [1000], args.modes, [42], 3, args.hold)
         return
 
     if args.k <= 0:

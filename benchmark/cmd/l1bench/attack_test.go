@@ -83,6 +83,18 @@ func TestZeroLatencyResultIsPreservedButNotMeasured(t *testing.T) {
 	}
 }
 
+func TestInvalidRunPreservesAllPrimaryResults(t *testing.T) {
+	now := time.Now()
+	results := []vegeta.Result{
+		{Timestamp: now.Add(-time.Second), Latency: time.Millisecond},
+		{Timestamp: now.Add(time.Second), Latency: time.Millisecond},
+	}
+	records := requestRecords(results, "primary", time.Time{}, false)
+	if len(records) != 2 || !records[0].InMeasurement || !records[1].InMeasurement {
+		t.Fatalf("invalid-run records = %+v", records)
+	}
+}
+
 func TestResetSessionExplicitlyResetsBeforeConfiguring(t *testing.T) {
 	var paths []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

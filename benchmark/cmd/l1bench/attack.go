@@ -41,7 +41,7 @@ func requestRecords(results []vegeta.Result, phase string, readyAt time.Time, va
 	for _, result := range results {
 		inMeasurement := valid && result.Latency > 0
 		if phase == "primary" {
-			inMeasurement = inMeasurement && result.Timestamp.Before(readyAt)
+			inMeasurement = result.Latency > 0 && (!valid || result.Timestamp.Before(readyAt))
 		}
 		record := requestRecord{
 			Phase: phase, StartedAt: result.Timestamp, CompletedAt: result.End(),

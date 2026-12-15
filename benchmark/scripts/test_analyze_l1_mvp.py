@@ -26,6 +26,15 @@ class AnalyzeL1MVPTest(unittest.TestCase):
         data["work"]["completed"] = 1
         self.assertIn("work_set", validate_run(data))
 
+    def test_slo_timeout_is_a_valid_failed_experiment(self):
+        data = valid_run()
+        data["valid"] = False
+        data["message"] = "work set was not ready before timeout"
+        data["work"] = {"required": 2, "completed": 1, "ready": False}
+        data["l1"] = {"entries": 1, "builds": 1}
+        data["warmProbe"] = {"failed": 0, "requests": 0, "cacheHits": 0}
+        self.assertEqual(validate_run(data), [])
+
     def test_aggregate_keeps_range_and_mean_ci(self):
         row = {"rps": 50, "mode": "control", "readyMs": 2000, "offeredRps": 50, "p50Ms": 2, "p95Ms": 4, "p99Ms": 5, "errorShare": 0, "warmProbeP99Ms": 1, "coldBuildP50Ms": 2, "steadyP50Ms": 1, "steadyP95Ms": 2, "steadyP99Ms": 3, "sloFailed": False}
         other = dict(row, readyMs=3000, p99Ms=15)
