@@ -2,17 +2,17 @@ import hashlib
 import json
 import unittest
 
-from analyze_l1_mvp import aggregate, bootstrap_mean_ci, validate_raw, validate_run
+from analyze_l1_mvp import aggregate, bootstrap_mean_ci, validate_raw, validate_run, validate_states
 
 
 def valid_run():
     return {
         "protocol": "l1-mvp-2", "valid": True, "gitDirty": False,
         "workItems": 2, "traceSha256": "abc", "runId": "run-1",
-        "work": {"required": 2, "completed": 2, "ready": True},
-        "l1": {"entries": 2},
-        "primary": {"requests": 2, "ok": 2, "failed": 0, "p50Ms": 1, "p95Ms": 2, "p99Ms": 3},
-        "warmProbe": {"failed": 0, "requests": 1},
+        "work": {"required": 2, "completed": 2, "ready": True, "readyAt": "2026-01-01T00:00:01Z"},
+        "l1": {"entries": 2, "builds": 2},
+        "primary": {"requests": 2, "ok": 2, "failed": 0, "p50Ms": 1, "p95Ms": 2, "p99Ms": 3, "cacheHits": 1, "cacheMisses": 1, "cacheUnknown": 0},
+        "warmProbe": {"failed": 0, "requests": 1, "cacheHits": 1},
     }
 
 
@@ -44,8 +44,8 @@ class AnalyzeL1MVPTest(unittest.TestCase):
     def test_raw_validation_and_latency_extraction(self):
         data = valid_run()
         records = [
-            {"phase": "primary", "inMeasurement": True, "code": 200, "startedAt": "a", "completedAt": "b", "latencyNs": 1_000_000},
-            {"phase": "primary", "inMeasurement": True, "code": 200, "startedAt": "b", "completedAt": "c", "latencyNs": 2_000_000},
+            {"phase": "primary", "inMeasurement": True, "code": 200, "startedAt": "a", "completedAt": "b", "latencyNs": 1_000_000, "bodyAvailable": True, "cacheHit": True},
+            {"phase": "primary", "inMeasurement": True, "code": 200, "startedAt": "b", "completedAt": "c", "latencyNs": 2_000_000, "bodyAvailable": True, "cacheHit": False},
             {"phase": "warm_probe", "startedAt": "c", "completedAt": "d", "latencyNs": 500_000},
         ]
         raw = json.dumps({"runId": "run-1", "records": records}).encode()
@@ -56,6 +56,21 @@ class AnalyzeL1MVPTest(unittest.TestCase):
         self.assertEqual(count, 3)
         data["requestsSha256"] = "bad"
         self.assertIn("raw_hash", validate_raw(data, raw)[0])
+
+    def test_state_validation(self):
+        data = valid_run()
+        data["statesSha256"] = ""
+        records = [
+            {"elapsedNs": 0, "state": {"work": {"ready": False}}},
+            {"elapsedNs": 100, "state": {"work": {"ready": True}}},
+        ]
+        raw = json.dumps({"runId": "run-1", "records": records}).encode()
+        data["statesSha256"] = hashlib.sha256(raw).hexdigest()
+        errors, got = validate_states(data, raw)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(got), 2)
+        data["statesSha256"] = "bad"
+        self.assertIn("states_hash", validate_states(data, raw)[0])
 
 
 if __name__ == "__main__":

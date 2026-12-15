@@ -19,8 +19,12 @@ def validate_run(data, trace_hash=None):
     work = data.get("work") or {}
     if not work.get("ready") or work.get("completed") != data.get("workItems") or work.get("required") != data.get("workItems"):
         errors.append("work_set")
+    if work.get("ready") and not work.get("readyAt"):
+        errors.append("ready_at")
     if data.get("l1", {}).get("entries") != data.get("workItems"):
         errors.append("l1_entries")
+    if data.get("l1", {}).get("builds") != data.get("workItems"):
+        errors.append("l1_builds")
     if trace_hash and data.get("traceSha256") != trace_hash:
         errors.append("trace_hash")
     primary = data.get("primary") or {}
@@ -29,8 +33,12 @@ def validate_run(data, trace_hash=None):
     latencies = [primary.get("p50Ms", 0), primary.get("p95Ms", 0), primary.get("p99Ms", 0)]
     if latencies != sorted(latencies):
         errors.append("latency_order")
+    if primary.get("requests", 0) != primary.get("cacheHits", 0) + primary.get("cacheMisses", 0) + primary.get("cacheUnknown", 0):
+        errors.append("primary_cache_counts")
     if data.get("warmProbe", {}).get("failed") != 0:
         errors.append("warm_probe")
+    if data.get("warmProbe", {}).get("requests") != data.get("warmProbe", {}).get("cacheHits"):
+        errors.append("warm_probe_cache")
     return errors
 
 
@@ -53,8 +61,34 @@ def validate_raw(data, raw_bytes):
         errors.append("raw_probe_count")
     if any(not record.get("startedAt") or not record.get("completedAt") or record.get("latencyNs", 0) < 0 for record in records):
         errors.append("raw_timestamps")
-    latencies = [record["latencyNs"] / 1e6 for record in records if record.get("phase") == "primary" and record.get("inMeasurement") and record.get("latencyNs", 0) > 0 and record.get("code") == 200 and not record.get("error")]
+    measured = [record for record in records if record.get("phase") == "primary" and record.get("inMeasurement")]
+    cache_hits = sum(bool(record.get("bodyAvailable")) and bool(record.get("cacheHit")) for record in measured)
+    cache_misses = sum(bool(record.get("bodyAvailable")) and not bool(record.get("cacheHit")) for record in measured)
+    cache_unknown = sum(not bool(record.get("bodyAvailable")) for record in measured)
+    primary = data.get("primary") or {}
+    if [cache_hits, cache_misses, cache_unknown] != [primary.get("cacheHits", 0), primary.get("cacheMisses", 0), primary.get("cacheUnknown", 0)]:
+        errors.append("raw_cache_counts")
+    latencies = [record["latencyNs"] / 1e6 for record in measured if record.get("latencyNs", 0) > 0 and record.get("code") == 200 and not record.get("error")]
     return errors, latencies, len(records)
+
+
+def validate_states(data, raw_bytes):
+    errors = []
+    if hashlib.sha256(raw_bytes).hexdigest() != data.get("statesSha256"):
+        errors.append("states_hash")
+    try:
+        payload = json.loads(raw_bytes)
+    except (ValueError, UnicodeDecodeError):
+        return ["states_json"], []
+    if payload.get("runId") != data.get("runId"):
+        errors.append("states_run_id")
+    records = payload.get("records") or []
+    elapsed = [record.get("elapsedNs", -1) for record in records]
+    if any(value < 0 for value in elapsed) or elapsed != sorted(elapsed):
+        errors.append("states_timestamps")
+    if not records or not records[-1].get("state", {}).get("work", {}).get("ready"):
+        errors.append("states_final_ready")
+    return errors, records
 
 
 def bootstrap_mean_ci(values, iterations=5000):
@@ -73,7 +107,10 @@ def aggregate(rows):
     for row in rows:
         groups.setdefault((row["rps"], row["mode"]), []).append(row)
     output = []
-    fields = ["readyMs", "offeredRps", "p99Ms", "errorShare", "warmProbeP99Ms", "coldBuildP50Ms"]
+    fields = [
+        "readyMs", "observedReadyMs", "observationDelayMs", "offeredRps", "p99Ms", "errorShare", "warmProbeP99Ms",
+        "coldBuildP50Ms", "primaryCacheHitShare", "targetCacheHitShare",
+    ]
     for (rps, mode), values in sorted(groups.items()):
         item = {"rps": rps, "mode": mode, "runs": len(values)}
         for field in fields:
@@ -103,6 +140,8 @@ def load_rows(base, trace_hash=None, require_raw=False):
         errors = validate_run(data, trace_hash)
         latencies = []
         raw_count = 0
+        state_count = 0
+        states = []
         requests_path = path.parent / data.get("requestsFile", "")
         if data.get("requestsFile") and requests_path.exists():
             raw_bytes = requests_path.read_bytes()
@@ -110,20 +149,37 @@ def load_rows(base, trace_hash=None, require_raw=False):
             errors.extend(raw_errors)
         elif require_raw:
             errors.append("raw_missing")
+        states_path = path.parent / data.get("statesFile", "")
+        if data.get("statesFile") and states_path.exists():
+            states_bytes = states_path.read_bytes()
+            states_errors, states = validate_states(data, states_bytes)
+            state_count = len(states)
+            errors.extend(states_errors)
+        elif require_raw:
+            errors.append("states_missing")
         if errors:
             failures[str(path)] = errors
         primary = data["primary"]
         rps = data["rps"]
+        l1 = data["l1"]
+        target_known = l1["hits"] + l1["misses"]
+        target_hit_share = l1["hits"] / target_known if target_known else 0
         rows.append({
             "path": str(path.relative_to(base)), "rps": rps, "mode": data["mode"],
-            "gitCommit": data["gitCommit"], "traceSha256": data["traceSha256"],
-            "readyMs": data["readyMs"], "offeredRps": primary["offeredRps"],
+            "gitCommit": data["gitCommit"], "traceSha256": data["traceSha256"], "workItems": data["workItems"],
+            "readyMs": data["readyMs"], "observedReadyMs": data.get("observedReadyMs", data["readyMs"]),
+            "observationDelayMs": data.get("observedReadyMs", data["readyMs"]) - data["readyMs"], "offeredRps": primary["offeredRps"],
             "p50Ms": primary["p50Ms"], "p95Ms": primary["p95Ms"], "p99Ms": primary["p99Ms"],
             "errorShare": primary["errorShare"], "warmProbeP99Ms": data["warmProbe"]["p99Ms"],
-            "coldBuildP50Ms": primary.get("coldBuildP50Ms", 0), "rawRecords": raw_count,
+            "coldBuildP50Ms": primary.get("coldBuildP50Ms", 0), "rawRecords": raw_count, "stateRecords": state_count,
+            "primaryCacheHits": primary["cacheHits"], "primaryCacheMisses": primary["cacheMisses"],
+            "primaryCacheUnknown": primary["cacheUnknown"], "primaryCacheHitShare": primary["cacheHitShare"],
+            "targetHits": l1["hits"], "targetMisses": l1["misses"], "targetBuilds": l1["builds"],
+            "targetCacheHitShare": target_hit_share,
             "requestsPath": str(requests_path.relative_to(base)) if data.get("requestsFile") else "",
+            "statesPath": str(states_path.relative_to(base)) if data.get("statesFile") else "",
             "sloFailed": (not data["valid"] or primary["errorShare"] >= slo["errorShare"] or primary["p99Ms"] >= slo["p99Ms"] or primary["offeredRps"] < slo["offeredRatio"] * rps),
-            "_latenciesMs": latencies,
+            "_latenciesMs": latencies, "_states": states,
         })
     return rows, failures
 
@@ -165,6 +221,9 @@ def write_figures(rows, aggregates, out_dir):
                     ax.scatter([rps], [value], color=colors[mode], alpha=.25, s=12)
         if name == "offered_rps":
             ax.plot(rps_values, rps_values, "--", color="#666666", label="Заданный RPS")
+        if name == "ready":
+            for work_items in sorted({row["workItems"] for row in rows}):
+                ax.plot(rps_values, [1000 * work_items / rps for rps in rps_values], "--", color="#666666", label=f"Нижняя граница M/RPS, M={work_items}")
         ax.set_xlabel("Заданный RPS")
         ax.set_ylabel(ylabel)
         ax.set_title(title + " (медиана и повторы)")
@@ -180,8 +239,8 @@ def write_figures(rows, aggregates, out_dir):
             points = sorted((item for item in aggregates if item["mode"] == mode), key=lambda item: item["rps"])
             x = [item["rps"] for item in points]
             means = [item[field + "Mean"] for item in points]
-            lows = [item[field + "CI95"][0] for item in points]
-            highs = [item[field + "CI95"][1] for item in points]
+            lows = [item[field + "CI95"][0] if item[field + "CI95"][0] is not None else item[field + "Mean"] for item in points]
+            highs = [item[field + "CI95"][1] if item[field + "CI95"][1] is not None else item[field + "Mean"] for item in points]
             ax.plot(x, means, marker="o", label=labels[mode], color=colors[mode])
             ax.fill_between(x, lows, highs, color=colors[mode], alpha=.16)
         ax.set_ylabel(f"{label} response time, мс")
@@ -192,6 +251,33 @@ def write_figures(rows, aggregates, out_dir):
     axes[-1].set_xlabel("Заданный RPS")
     fig.suptitle("Средние квантили по прогонам и bootstrap 95 % CI")
     save(fig, out_dir / "latency_quantiles_ci.png")
+
+    fig, axes = plt.subplots(2, 1, figsize=(8, 8), sharex=True)
+    for ax, field, title in [
+        (axes[0], "primaryCacheHitShareMedian", "Cache hit share основного потока"),
+        (axes[1], "targetCacheHitShareMedian", "Cache hit share прогреваемого экземпляра"),
+    ]:
+        for mode in ("control", "p", "c"):
+            points = sorted((item for item in aggregates if item["mode"] == mode), key=lambda item: item["rps"])
+            ax.plot([item["rps"] for item in points], [item[field] for item in points], marker="o", label=labels[mode], color=colors[mode])
+        ax.set_ylabel("Доля cache hit")
+        ax.set_ylim(-0.03, 1.03)
+        ax.set_title(title + " (медиана)")
+        ax.grid(alpha=.25)
+        ax.legend()
+    axes[-1].set_xlabel("Заданный RPS")
+    save(fig, out_dir / "cache_hit_share.png")
+
+    fig, ax = plt.subplots(figsize=(7.2, 4.2))
+    for mode in ("control", "p", "c"):
+        points = sorted((item for item in aggregates if item["mode"] == mode), key=lambda item: item["rps"])
+        ax.plot([item["rps"] for item in points], [item["observationDelayMsMedian"] for item in points], marker="o", label=labels[mode], color=colors[mode])
+    ax.set_xlabel("Заданный RPS")
+    ax.set_ylabel("Задержка обнаружения, мс")
+    ax.set_title("Разница observedAt и серверного readyAt")
+    ax.grid(alpha=.25)
+    ax.legend()
+    save(fig, out_dir / "ready_observation_delay.png")
 
     tail_dir = out_dir / "tails"
     tail_dir.mkdir(exist_ok=True)
@@ -217,6 +303,62 @@ def write_figures(rows, aggregates, out_dir):
         ax.legend()
         save(fig, tail_dir / f"rps{rps}.png")
 
+    states_dir = out_dir / "states"
+    states_dir.mkdir(exist_ok=True)
+    for rps in rps_values:
+        fig, axes = plt.subplots(3, 1, figsize=(9, 11), sharex=True)
+        has_data = False
+        for mode in ("control", "p", "c"):
+            mode_rows = [row for row in rows if row["rps"] == rps and row["mode"] == mode and row["_states"]]
+            if not mode_rows:
+                continue
+            has_data = True
+            series = []
+            for row in mode_rows:
+                samples = row["_states"]
+                x = [sample["elapsedNs"] / 1e6 for sample in samples]
+                coverage = []
+                hit_share = []
+                in_flight = []
+                for sample in samples:
+                    state = sample.get("state") or {}
+                    work = state.get("work") or {}
+                    l1 = state.get("l1") or {}
+                    required = work.get("required", 0)
+                    known = l1.get("hits", 0) + l1.get("misses", 0)
+                    coverage.append(work.get("completed", 0) / required if required else 0)
+                    hit_share.append(l1.get("hits", 0) / known if known else 0)
+                    in_flight.append(l1.get("inFlight", 0))
+                series.append((x, coverage, hit_share, in_flight))
+                axes[0].plot(x, coverage, color=colors[mode], alpha=.18, linewidth=.8)
+                axes[1].plot(x, hit_share, color=colors[mode], alpha=.18, linewidth=.8)
+                axes[2].plot(x, in_flight, color=colors[mode], alpha=.18, linewidth=.8)
+            max_len = max(len(item[0]) for item in series)
+            median_x, median_coverage, median_hits, median_in_flight = [], [], [], []
+            for index in range(max_len):
+                present = [item for item in series if len(item[0]) > index]
+                if not present:
+                    continue
+                median_x.append(statistics.median(item[0][index] for item in present))
+                median_coverage.append(statistics.median(item[1][index] for item in present))
+                median_hits.append(statistics.median(item[2][index] for item in present))
+                median_in_flight.append(statistics.median(item[3][index] for item in present))
+            axes[0].plot(median_x, median_coverage, color=colors[mode], label=labels[mode])
+            axes[1].plot(median_x, median_hits, color=colors[mode], label=labels[mode])
+            axes[2].plot(median_x, median_in_flight, color=colors[mode], label=labels[mode])
+        if not has_data:
+            plt.close(fig)
+            continue
+        axes[0].set_ylabel("completed / required")
+        axes[1].set_ylabel("Target cache hit share")
+        axes[2].set_ylabel("Построения inFlight")
+        axes[-1].set_xlabel("Время от начала атаки, мс")
+        axes[0].set_title(f"Состояние целевого L1 при {rps} RPS")
+        for ax in axes:
+            ax.grid(alpha=.25)
+            ax.legend()
+        save(fig, states_dir / f"rps{rps}.png")
+
     manifest = [{"path": str(path.relative_to(out_dir)), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in figures]
     (out_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -229,6 +371,33 @@ def write_ci_csv(aggregates, path):
             for field, quantile in (("p50Ms", "P50"), ("p95Ms", "P95"), ("p99Ms", "P99")):
                 low, high = item[field + "CI95"]
                 writer.writerow([item["rps"], item["mode"], quantile, item["runs"], item[field + "Mean"], low, high])
+
+
+def write_state_csv(rows, path):
+    fields = [
+        "rps", "mode", "runPath", "observedAt", "elapsedMs", "required", "completed", "coverage",
+        "entries", "hits", "misses", "builds", "inFlight", "targetHitShare", "readyAt", "error",
+    ]
+    with path.open("w", encoding="utf-8", newline="") as target:
+        writer = csv.DictWriter(target, fieldnames=fields)
+        writer.writeheader()
+        for row in rows:
+            for sample in row["_states"]:
+                state = sample.get("state") or {}
+                work = state.get("work") or {}
+                l1 = state.get("l1") or {}
+                required = work.get("required", 0)
+                known = l1.get("hits", 0) + l1.get("misses", 0)
+                writer.writerow({
+                    "rps": row["rps"], "mode": row["mode"], "runPath": row["path"],
+                    "observedAt": sample.get("observedAt", ""), "elapsedMs": sample.get("elapsedNs", 0) / 1e6,
+                    "required": required, "completed": work.get("completed", 0),
+                    "coverage": work.get("completed", 0) / required if required else 0,
+                    "entries": l1.get("entries", 0), "hits": l1.get("hits", 0), "misses": l1.get("misses", 0),
+                    "builds": l1.get("builds", 0), "inFlight": l1.get("inFlight", 0),
+                    "targetHitShare": l1.get("hits", 0) / known if known else 0,
+                    "readyAt": work.get("readyAt", ""), "error": sample.get("error", ""),
+                })
 
 
 def main():
@@ -248,15 +417,16 @@ def main():
     analysis.mkdir(exist_ok=True)
     public_rows = [public_row(row) for row in rows]
     (analysis / "summary.json").write_text(json.dumps({"runs": public_rows, "aggregates": aggregates}, ensure_ascii=False, indent=2), encoding="utf-8")
-    (analysis / "validation.json").write_text(json.dumps({"runs": len(rows), "rawRecords": sum(row["rawRecords"] for row in rows), "failures": failures}, ensure_ascii=False, indent=2), encoding="utf-8")
+    (analysis / "validation.json").write_text(json.dumps({"runs": len(rows), "rawRecords": sum(row["rawRecords"] for row in rows), "stateRecords": sum(row["stateRecords"] for row in rows), "failures": failures}, ensure_ascii=False, indent=2), encoding="utf-8")
     with (analysis / "runs.csv").open("w", encoding="utf-8", newline="") as target:
         writer = csv.DictWriter(target, fieldnames=list(public_rows[0]))
         writer.writeheader()
         writer.writerows(public_rows)
     write_ci_csv(aggregates, analysis / "latency_quantiles_ci.csv")
+    write_state_csv(rows, analysis / "state_samples.csv")
     if args.figures:
         write_figures(rows, aggregates, base / "figures")
-    print(json.dumps({"runs": len(rows), "rawRecords": sum(row["rawRecords"] for row in rows), "validationFailures": len(failures), "points": len(aggregates)}, ensure_ascii=False))
+    print(json.dumps({"runs": len(rows), "rawRecords": sum(row["rawRecords"] for row in rows), "stateRecords": sum(row["stateRecords"] for row in rows), "validationFailures": len(failures), "points": len(aggregates)}, ensure_ascii=False))
     return bool(failures)
 
 
