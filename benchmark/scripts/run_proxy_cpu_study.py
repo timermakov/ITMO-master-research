@@ -15,6 +15,7 @@ def main():
     parser.add_argument("--reps", type=int, default=3)
     parser.add_argument("--hold", type=float, default=10)
     parser.add_argument("--independent-clients", action="store_true")
+    parser.add_argument("--interleave", action="store_true", help="alternate CPU configurations between repetitions")
     args = parser.parse_args()
     out = Path(args.out).resolve()
     worker_procs = os.environ.get("DWSS_L1_WORKER_GOMAXPROCS")
@@ -42,25 +43,36 @@ def main():
         "reps": args.reps,
         "holdSec": args.hold,
         "independentClients": args.independent_clients,
+        "interleaved": args.interleave,
         "workerGOMAXPROCS": worker_procs if args.independent_clients else None,
     })
-    for cpu in cpus:
+    def execute_cpu(cpu, reps, round_index=None):
         os.environ["DWSS_PROXY_CPUS"] = f"{cpu}.0"
         os.environ["DWSS_PROXY_GOMAXPROCS"] = str(cpu)
         configure_k(20000, out)
+        suffix = f"-round{round_index}" if round_index is not None else ""
         command(
             ["docker", "compose", "-f", "deploy/docker-compose.yml", "--env-file", ".env.local",
              "restart", "loaded-service-active", "loaded-service-warmup"],
-            os.environ.copy(), out / f"service-restart-c{cpu}.log",
+            os.environ.copy(), out / f"service-restart-c{cpu}{suffix}.log",
         )
         wait_http(os.environ.get("DWSS_BENCH_ACTIVE_URL", "http://127.0.0.1:8080"))
         wait_http(os.environ.get("DWSS_BENCH_WARMUP_URL", "http://127.0.0.1:8081"))
         wait_http(os.environ.get("DWSS_BENCH_PROXY_URL", "http://127.0.0.1:8090"))
         wait_http(os.environ.get("DWSS_BENCH_COORD_URL", "http://127.0.0.1:8091"))
+        name = f"proxy-cpu/c{cpu}" if round_index is None else f"proxy-cpu/round{round_index}/c{cpu}"
         run_series(
-            out, f"proxy-cpu/c{cpu}", 20000, 10000, 1000, rps_grid,
-            "p", seeds, args.reps, args.hold, max_ready=120,
+            out, name, 20000, 10000, 1000, rps_grid,
+            "p", seeds, reps, args.hold, max_ready=120,
         )
+
+    if args.interleave:
+        for round_index in range(1, args.reps + 1):
+            for cpu in cpus:
+                execute_cpu(cpu, 1, round_index)
+    else:
+        for cpu in cpus:
+            execute_cpu(cpu, args.reps)
 
 
 if __name__ == "__main__":
