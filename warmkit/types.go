@@ -28,12 +28,35 @@ type MetricsSnapshot struct {
 
 // MirrorConfig is stored in ZK at /config/{service}/mirror.
 type MirrorConfig struct {
-	Enabled            bool    `json:"enabled"`
-	Ratio              float64 `json:"ratio"`
-	TargetInstanceID   string  `json:"targetInstanceId"`
-	ActiveInstanceID   string  `json:"activeInstanceId"`
-	SessionID          string  `json:"sessionId,omitempty"`
-	UpdatedAtUnixMilli int64   `json:"updatedAt"`
+	Enabled            bool     `json:"enabled"`
+	Ratio              float64  `json:"ratio"`
+	TargetInstanceID   string   `json:"targetInstanceId"`
+	ActiveInstanceID   string   `json:"activeInstanceId"`
+	ActiveInstanceIDs  []string `json:"activeInstanceIds,omitempty"`
+	SessionID          string   `json:"sessionId,omitempty"`
+	UpdatedAtUnixMilli int64    `json:"updatedAt"`
+}
+
+func (c MirrorConfig) ActiveIDs() []string {
+	if len(c.ActiveInstanceIDs) == 0 {
+		if c.ActiveInstanceID == "" {
+			return nil
+		}
+		return []string{c.ActiveInstanceID}
+	}
+	ids := make([]string, 0, len(c.ActiveInstanceIDs))
+	seen := make(map[string]struct{}, len(c.ActiveInstanceIDs))
+	for _, id := range c.ActiveInstanceIDs {
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 // InstanceRecord is stored in ZK at /services/{service}/instances/{id}.

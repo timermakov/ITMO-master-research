@@ -135,6 +135,7 @@ type proxyRouter struct {
 	requestsFailed int64
 	shadowSent     int64
 	shadowErrors   int64
+	activeSequence atomic.Uint64
 }
 
 func newProxyRouter(log *slog.Logger, conn *zk.Conn, service string) *proxyRouter {
@@ -246,13 +247,27 @@ func (p *proxyRouter) refreshInstances(children []string) {
 	p.mu.Unlock()
 }
 
+func (p *proxyRouter) activeAddress(cfg warmkit.MirrorConfig, instances map[string]string) (string, bool) {
+	available := make([]string, 0, len(cfg.ActiveIDs()))
+	for _, id := range cfg.ActiveIDs() {
+		if addr := instances[id]; addr != "" {
+			available = append(available, addr)
+		}
+	}
+	if len(available) == 0 {
+		return "", false
+	}
+	index := (p.activeSequence.Add(1) - 1) % uint64(len(available))
+	return available[index], true
+}
+
 func (p *proxyRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.mu.RLock()
 	cfg := p.cfg
 	inst := p.inst
 	p.mu.RUnlock()
 
-	activeAddr, ok := inst[cfg.ActiveInstanceID]
+	activeAddr, ok := p.activeAddress(cfg, inst)
 	if !ok || activeAddr == "" {
 		atomic.AddInt64(&p.requestsFailed, 1)
 		http.Error(w, "active instance unavailable", http.StatusServiceUnavailable)

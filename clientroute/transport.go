@@ -35,7 +35,7 @@ type Transport struct {
 
 func (t Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	start := time.Now()
-	status, _, serverNs, err := t.Client.DoDetail(req.Context(), req.URL.RequestURI())
+	status, _, serverNs, body, err := t.Client.DoResponse(req.Context(), req.URL.RequestURI())
 	lat := time.Since(start)
 	if t.OnResult != nil {
 		t.OnResult(Result{StartedAt: start, Latency: lat, ServerNs: serverNs, Status: status, Err: err})
@@ -49,8 +49,8 @@ func (t Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		Proto:         "HTTP/1.1",
 		ProtoMajor:    1,
 		ProtoMinor:    1,
-		Body:          io.NopCloser(bytes.NewReader(nil)),
-		ContentLength: 0,
+		Body:          io.NopCloser(bytes.NewReader(body)),
+		ContentLength: int64(len(body)),
 		Request:       req,
 		Header:        make(http.Header),
 	}, nil

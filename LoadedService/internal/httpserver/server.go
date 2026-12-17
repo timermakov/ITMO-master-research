@@ -3,6 +3,7 @@ package httpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 type Server struct {
 	log     *slog.Logger
 	work    *workload.Engine
+	reports *workload.ReportStore
 	warmkit warmkit.Engine
 	mux     *http.ServeMux
 	http    *http.Server
@@ -24,10 +26,11 @@ type Server struct {
 }
 
 // New creates an HTTP server.
-func New(addr, role string, log *slog.Logger, work *workload.Engine, wk warmkit.Engine) *Server {
+func New(addr, role string, log *slog.Logger, work *workload.Engine, reports *workload.ReportStore, wk warmkit.Engine) *Server {
 	s := &Server{
 		log:     log,
 		work:    work,
+		reports: reports,
 		warmkit: wk,
 		addr:    addr,
 		role:    role,
@@ -39,8 +42,10 @@ func New(addr, role string, log *slog.Logger, work *workload.Engine, wk warmkit.
 		mux.HandleFunc("GET /metrics", wk.MetricsHandler())
 	}
 	mux.HandleFunc("GET /work", s.handleWork)
+	mux.HandleFunc("GET /report", s.handleReport)
 	mux.HandleFunc("POST /warmup", s.handleWarmup)
 	mux.HandleFunc("POST /reset", s.handleReset)
+	mux.HandleFunc("POST /session", s.handleSession)
 	mux.HandleFunc("GET /state", s.handleState)
 	handler := http.Handler(mux)
 	if wk != nil {
@@ -80,6 +85,24 @@ func (s *Server) handleWork(w http.ResponseWriter, r *http.Request) {
 	s.respondJSON(w, http.StatusOK, map[string]any{"duration_ns": ns})
 }
 
+func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
+	if s.reports == nil {
+		s.respondError(w, http.StatusServiceUnavailable, fmt.Errorf("report store is not configured"))
+		return
+	}
+	clientID, err := parseInt64(r.URL.Query().Get("clientID"))
+	if err != nil || clientID < 0 {
+		s.respondError(w, http.StatusBadRequest, fmt.Errorf("clientID must be a non-negative integer"))
+		return
+	}
+	result, err := s.reports.Get(r.Context(), clientID)
+	if err != nil {
+		s.respondError(w, http.StatusBadGateway, err)
+		return
+	}
+	s.respondJSON(w, http.StatusOK, result)
+}
+
 func (s *Server) handleWarmup(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -100,6 +123,9 @@ func (s *Server) handleReset(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, http.StatusInternalServerError, err)
 		return
 	}
+	if s.reports != nil {
+		s.reports.Reset()
+	}
 	if s.warmkit != nil {
 		if err := s.warmkit.ResetBenchmark(r.Context()); err != nil {
 			s.respondError(w, http.StatusInternalServerError, err)
@@ -109,8 +135,50 @@ func (s *Server) handleReset(w http.ResponseWriter, r *http.Request) {
 	s.respondJSON(w, http.StatusOK, map[string]string{"status": "reset"})
 }
 
+func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
+	if s.reports == nil {
+		s.respondError(w, http.StatusServiceUnavailable, fmt.Errorf("report store is not configured"))
+		return
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		s.respondError(w, http.StatusBadRequest, err)
+		return
+	}
+	var request struct {
+		ClientIDs []int64 `json:"clientIDs"`
+	}
+	if err := json.Unmarshal(body, &request); err != nil {
+		s.respondError(w, http.StatusBadRequest, err)
+		return
+	}
+	if len(request.ClientIDs) == 0 {
+		s.respondError(w, http.StatusBadRequest, fmt.Errorf("clientIDs must not be empty"))
+		return
+	}
+	for _, clientID := range request.ClientIDs {
+		if clientID < 0 {
+			s.respondError(w, http.StatusBadRequest, fmt.Errorf("clientIDs must be non-negative"))
+			return
+		}
+	}
+	if err := s.reports.SetWorkSet(request.ClientIDs); err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, workload.ErrWorkSetConflict) {
+			status = http.StatusConflict
+		}
+		s.respondError(w, status, err)
+		return
+	}
+	s.respondJSON(w, http.StatusOK, s.reports.WorkSnapshot())
+}
+
 func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
 	resp := map[string]any{"workload": s.work.SnapshotState()}
+	if s.reports != nil {
+		resp["l1"] = s.reports.Snapshot()
+		resp["work"] = s.reports.WorkSnapshot()
+	}
 	if s.warmkit != nil {
 		resp["warmkit"] = s.warmkit.Snapshot()
 	}

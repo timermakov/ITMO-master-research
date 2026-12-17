@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/itmo-vkr/dwss/warmkit"
@@ -71,9 +72,10 @@ type Client struct {
 	readyOnce     sync.Once
 	shadowSlots   chan struct{}
 
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
-	shadowWG sync.WaitGroup
+	cancel         context.CancelFunc
+	wg             sync.WaitGroup
+	shadowWG       sync.WaitGroup
+	activeSequence atomic.Uint64
 }
 
 // NewClient subscribes to the source and returns a ready client.
@@ -202,15 +204,26 @@ func (c *Client) Do(ctx context.Context, path string) (int, time.Duration, error
 
 // DoDetail is Do plus the server-side workload duration reported by the service.
 func (c *Client) DoDetail(ctx context.Context, path string) (int, time.Duration, int64, error) {
+	status, latency, serverNs, _, err := c.DoResponse(ctx, path)
+	return status, latency, serverNs, err
+}
+
+// DoResponse is DoDetail plus the primary response body.
+func (c *Client) DoResponse(ctx context.Context, path string) (int, time.Duration, int64, []byte, error) {
 	c.mu.RLock()
 	instances := c.instances
 	mirror := c.mirror
 	c.mu.RUnlock()
 
-	ordered := orderCandidates(instances, mirror.ActiveInstanceID)
+	activeID := mirror.ActiveInstanceID
+	if ids := mirror.ActiveIDs(); len(ids) > 0 {
+		index := (c.activeSequence.Add(1) - 1) % uint64(len(ids))
+		activeID = ids[index]
+	}
+	ordered := orderCandidates(instances, activeID)
 	if len(ordered) == 0 {
 		c.metrics.requests.With(resultLabel, "no_active").Inc()
-		return 0, 0, 0, ErrNoActiveInstance
+		return 0, 0, 0, nil, ErrNoActiveInstance
 	}
 
 	attempts := c.cfg.MaxAttempts
@@ -220,9 +233,10 @@ func (c *Client) DoDetail(ctx context.Context, path string) (int, time.Duration,
 	start := time.Now()
 	var status int
 	var serverNs int64
+	var responseBody []byte
 	var err error
 	for i := 0; i < attempts; i++ {
-		status, serverNs, err = c.get(ctx, "http://"+c.resolve(ordered[i].Addr)+path, false)
+		status, serverNs, responseBody, err = c.get(ctx, "http://"+c.resolve(ordered[i].Addr)+path, false)
 		if err == nil && status < 500 {
 			break
 		}
@@ -255,39 +269,42 @@ func (c *Client) DoDetail(ctx context.Context, path string) (int, time.Duration,
 			}
 		}
 	}
-	return status, latency, serverNs, err
+	return status, latency, serverNs, responseBody, err
 }
 
 // get issues one GET; for 200 responses it parses the server-side workload
 // duration (duration_ns) from the JSON body.
-func (c *Client) get(ctx context.Context, url string, shadow bool) (int, int64, error) {
+func (c *Client) get(ctx context.Context, url string, shadow bool) (int, int64, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	if shadow {
 		req.Header.Set(warmkit.HeaderShadow, warmkit.ShadowValue)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	payload, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return resp.StatusCode, 0, nil, err
+	}
 	if shadow || resp.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		return resp.StatusCode, 0, nil
+		return resp.StatusCode, 0, payload, nil
 	}
 	var body struct {
 		DurationNs int64 `json:"duration_ns"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return resp.StatusCode, 0, nil
+	if err := json.Unmarshal(payload, &body); err != nil {
+		return resp.StatusCode, 0, payload, nil
 	}
-	return resp.StatusCode, body.DurationNs, nil
+	return resp.StatusCode, body.DurationNs, payload, nil
 }
 
 func (c *Client) shadow(ctx context.Context, url string) {
-	status, _, err := c.get(ctx, url, true)
+	status, _, _, err := c.get(ctx, url, true)
 	if err == nil && status != http.StatusOK {
 		err = fmt.Errorf("shadow status %d", status)
 	}

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/itmo-vkr/dwss/internal/envcfg"
@@ -8,32 +9,36 @@ import (
 )
 
 const (
-	EnvHTTPAddr      = "DWSS_HTTP_ADDR"
-	EnvRole          = "DWSS_ROLE"
-	EnvInstanceID    = "DWSS_INSTANCE_ID"
-	EnvMmapFile      = "DWSS_MMAP_FILE"
-	EnvMmapSizeMB    = "DWSS_MMAP_SIZE_MB"
-	EnvIndexKeys     = "DWSS_INDEX_KEYS"
-	EnvServiceName   = "DWSS_SERVICE_NAME"
-	EnvZKEndpoints   = "DWSS_ZK_ENDPOINTS"
-	EnvReadyAfter    = "DWSS_WARMUP_READY_AFTER"
-	EnvWarmupTimeout = "DWSS_WARMUP_TIMEOUT_SEC"
-	EnvShadowKeep    = "DWSS_SHADOW_METRICS_KEEP"
+	EnvHTTPAddr        = "DWSS_HTTP_ADDR"
+	EnvRole            = "DWSS_ROLE"
+	EnvInstanceID      = "DWSS_INSTANCE_ID"
+	EnvMmapFile        = "DWSS_MMAP_FILE"
+	EnvMmapSizeMB      = "DWSS_MMAP_SIZE_MB"
+	EnvIndexKeys       = "DWSS_INDEX_KEYS"
+	EnvServiceName     = "DWSS_SERVICE_NAME"
+	EnvZKEndpoints     = "DWSS_ZK_ENDPOINTS"
+	EnvReadyAfter      = "DWSS_WARMUP_READY_AFTER"
+	EnvWarmupTimeout   = "DWSS_WARMUP_TIMEOUT_SEC"
+	EnvShadowKeep      = "DWSS_SHADOW_METRICS_KEEP"
+	EnvReportSeed      = "DWSS_REPORT_SEED"
+	EnvEventsPerClient = "DWSS_EVENTS_PER_CLIENT"
 )
 
 // Settings holds LoadedService configuration from environment.
 type Settings struct {
-	HTTPAddr      string
-	Role          string
-	InstanceID    string
-	MmapFile      string
-	MmapSizeMB    int
-	IndexKeys     int
-	ServiceName   string
-	ZKEndpoints   []string
-	ReadyAfter    int
-	WarmupTimeout time.Duration
-	ShadowKeep    int
+	HTTPAddr        string
+	Role            string
+	InstanceID      string
+	MmapFile        string
+	MmapSizeMB      int
+	IndexKeys       int
+	ServiceName     string
+	ZKEndpoints     []string
+	ReadyAfter      int
+	WarmupTimeout   time.Duration
+	ShadowKeep      int
+	ReportSeed      int64
+	EventsPerClient int
 }
 
 // Load reads required environment variables.
@@ -72,6 +77,15 @@ func Load() (Settings, error) {
 	}
 	if s.ShadowKeep, err = envcfg.RequiredInt(EnvShadowKeep); err != nil {
 		return s, err
+	}
+	if s.ReportSeed, err = envcfg.RequiredInt64(EnvReportSeed); err != nil {
+		return s, err
+	}
+	if s.EventsPerClient, err = envcfg.RequiredInt(EnvEventsPerClient); err != nil {
+		return s, err
+	}
+	if s.EventsPerClient < 1 {
+		return s, fmt.Errorf("%s must be positive", EnvEventsPerClient)
 	}
 	return s, nil
 }
