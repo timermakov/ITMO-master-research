@@ -11,12 +11,17 @@ if [[ -n "${DWSS_STUDY_EVENTS_PER_CLIENT:-}" ]]; then
 fi
 cd benchmark
 
-go build -o ../bin/l1bench ./cmd/l1bench
+l1bench_bin=../bin/l1bench
+if [[ "$(go env GOOS)" == "windows" ]]; then
+    l1bench_bin=../bin/l1bench.exe
+fi
+go build -o "$l1bench_bin" ./cmd/l1bench
 series_id=${DWSS_L1_SERIES_ID:-$(date -u +%Y%m%dT%H%M%SZ)}
 base=${DWSS_L1_OUT:-../results/l1-mvp-runs/$series_id}
 mkdir -p "$base"
 reps=${DWSS_L1_REPS:-3}
 clients=${DWSS_L1_CLIENTS:-4}
+independent_clients=${DWSS_L1_INDEPENDENT_CLIENTS:-0}
 probe=${DWSS_L1_PROBE:-20}
 max_ready=${DWSS_L1_MAX_READY_SEC:-60}
 hold=${DWSS_L1_HOLD_SEC:-10}
@@ -38,6 +43,10 @@ slo_offered_ratio=${DWSS_L1_SLO_OFFERED_RATIO:-0.90}
 slo_min_failures=${DWSS_L1_SLO_MIN_FAILURES:-$((reps < 2 ? reps : 2))}
 IFS=',' read -r -a base_modes <<< "$modes_csv"
 export GOMAXPROCS=${DWSS_BENCH_GOMAXPROCS:-4}
+independent_args=()
+if [[ "$independent_clients" == "1" ]]; then
+    independent_args+=("-independent-clients")
+fi
 
 if [[ -n "${DWSS_L1_TRACE:-}" ]]; then
     trace=$DWSS_L1_TRACE
@@ -69,6 +78,8 @@ config = {
     'rpsGrid': {'start': int(sys.argv[4]), 'step': int(sys.argv[5]), 'max': int(sys.argv[6])},
     'fixedRpsGrid': [int(value) for value in os.environ.get('DWSS_L1_RPS_GRID', '').split(',') if value],
     'repetitions': int(sys.argv[7]), 'clients': int(sys.argv[8]),
+    'independentClients': os.environ.get('DWSS_L1_INDEPENDENT_CLIENTS', '0') == '1',
+    'workerGOMAXPROCS': os.environ.get('DWSS_L1_WORKER_GOMAXPROCS'),
     'modes': os.environ.get('DWSS_L1_MODES', 'control,p,c').split(','),
     'holdSec': float(os.environ.get('DWSS_L1_HOLD_SEC', '10')),
     'mirrorRatio': float(os.environ.get('DWSS_L1_MIRROR_RATIO', '1.0')),
@@ -104,13 +115,13 @@ run_rps() {
                 continue
             fi
             echo "[l1] rps=$rps rep=$rep mode=$mode"
-            ../bin/l1bench \
+            "$l1bench_bin" \
                 -mode "$mode" -rps "$rps" -clients "$clients" -trace "$trace" -out "$out" \
                 -active "$active_urls" -active-ids "$active_ids" -warmup "$DWSS_BENCH_WARMUP_URL" \
                 -proxy "$DWSS_BENCH_PROXY_URL" -coord "$DWSS_BENCH_COORD_URL" \
                 -zk "127.0.0.1:${DWSS_ZK_CLIENT_PORT:-2181}" -service "$DWSS_SERVICE_NAME" \
                 -probe "$probe" -probe-slo-ms "$slo_p99_ms" -mirror-ratio "$mirror_ratio" -max-ready "${max_ready}s" \
-                -drain-timeout 10s -hold "${hold}s" -timeout 10s
+                -drain-timeout 10s -hold "${hold}s" -timeout 10s "${independent_args[@]}"
             sleep 2
         done
     done

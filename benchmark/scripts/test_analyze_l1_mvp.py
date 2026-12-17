@@ -1,8 +1,10 @@
 import hashlib
 import json
+import tempfile
 import unittest
+from pathlib import Path
 
-from analyze_l1_mvp import aggregate, bootstrap_mean_ci, validate_raw, validate_run, validate_states
+from analyze_l1_mvp import aggregate, bootstrap_mean_ci, load_rows, validate_raw, validate_run, validate_states
 
 
 def valid_run():
@@ -92,6 +94,24 @@ class AnalyzeL1MVPTest(unittest.TestCase):
         self.assertEqual(len(got), 2)
         data["statesSha256"] = "bad"
         self.assertIn("states_hash", validate_states(data, raw)[0])
+
+    def test_load_rows_skips_worker_result_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "rps1000").mkdir()
+            data = valid_run()
+            data.update({
+                "rps": 1000, "mode": "c", "readyMs": 100, "trafficReady": True,
+                "gitCommit": "test", "holdSec": 0, "mirrorRatio": 1, "activeCount": 1,
+            })
+            data["primary"].update({"offeredRps": 1000, "errorShare": 0, "cacheHitShare": .5})
+            data["warmProbe"]["p99Ms"] = 1
+            data["l1"].update({"hits": 1, "misses": 1})
+            (base / "rps1000/r1-c.json").write_text(json.dumps(data), encoding="utf-8")
+            (base / "rps1000/r1-c.worker-1.json").write_text(json.dumps({"results": []}), encoding="utf-8")
+            rows, failures = load_rows(base)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(failures, {})
 
 
 if __name__ == "__main__":

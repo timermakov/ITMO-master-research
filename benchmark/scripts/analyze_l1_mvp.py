@@ -164,6 +164,8 @@ def load_rows(base, trace_hash=None, require_raw=False):
         if path.name.endswith((".requests.json", ".states.json")):
             continue
         data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("protocol") != "l1-mvp-2":
+            continue
         errors = validate_run(data, trace_hash)
         latencies = []
         steady_latencies = []
@@ -212,6 +214,7 @@ def load_rows(base, trace_hash=None, require_raw=False):
             "steadyCacheHitShare": steady.get("cacheHitShare", 0), "trafficReadyMs": data.get("trafficReadyMs", 0),
             "drainMs": data.get("drainMs", 0), "trafficReady": data.get("trafficReady", False), "holdSec": data.get("holdSec", 0),
             "mirrorRatio": data.get("mirrorRatio", 1.0), "activeCount": data.get("activeCount", 1),
+            "independentClients": data.get("independentClients", False),
             "activeInstanceIds": data.get("activeInstanceIds", ["active-1"]),
             "requestsPath": str(requests_path.relative_to(base)) if data.get("requestsFile") else "",
             "statesPath": str(states_path.relative_to(base)) if data.get("statesFile") else "",
