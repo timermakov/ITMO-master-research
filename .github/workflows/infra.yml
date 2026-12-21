@@ -32,12 +32,8 @@ jobs:
         working-directory: infra/ansible
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: python -m pip install ansible-core
-      - run: ansible-playbook -i inventory.example.ini playbooks/base.yml --syntax-check
-      - run: ansible-playbook -i inventory.example.ini playbooks/benchmark.yml --syntax-check
+      - run: bash run.sh -i inventory.example.ini playbooks/base.yml --syntax-check
+      - run: bash run.sh -i inventory.example.ini playbooks/benchmark.yml --syntax-check
 
   secrets:
     runs-on: ubuntu-latest

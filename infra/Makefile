@@ -11,5 +11,5 @@ cli-check:
 	bash cli/check.sh
 
 ansible-check:
-	ansible-playbook -i ansible/inventory.example.ini ansible/playbooks/base.yml --syntax-check
-	ansible-playbook -i ansible/inventory.example.ini ansible/playbooks/benchmark.yml --syntax-check
+	bash ansible/run.sh -i inventory.example.ini playbooks/base.yml --syntax-check
+	bash ansible/run.sh -i inventory.example.ini playbooks/benchmark.yml --syntax-check

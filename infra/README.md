@@ -79,19 +79,14 @@ cp infra/ansible/inventory.example.ini infra/ansible/inventory.ini
 
 Заполните адреса, пользователя и путь к приватному ключу только в `inventory.ini`. Проверка SSH-хостов включена.
 
-Ansible запускается из Linux или WSL. Установка в отдельное окружение Ubuntu:
+Ansible запускается в одном Docker-образе с зафиксированной версией `ansible-core`. Образ создаётся автоматически при первом запуске. Приватные SSH-ключи не копируются в образ; при наличии `~/.ssh` каталог монтируется только для чтения.
 
 ```bash
-python3 -m venv ~/.venvs/itmo-vkr
-~/.venvs/itmo-vkr/bin/pip install ansible-core
+bash infra/ansible/run.sh -i inventory.ini playbooks/base.yml --syntax-check
+bash infra/ansible/run.sh -i inventory.ini playbooks/benchmark.yml --syntax-check
 ```
 
-Проверка playbooks:
-
-```bash
-~/.venvs/itmo-vkr/bin/ansible-playbook -i infra/ansible/inventory.ini infra/ansible/playbooks/base.yml --syntax-check
-~/.venvs/itmo-vkr/bin/ansible-playbook -i infra/ansible/inventory.ini infra/ansible/playbooks/benchmark.yml --syntax-check
-```
+Запуск выполняется из корня репозитория. Для проверки можно заменить `inventory.ini` на `inventory.example.ini`.
 
 После успешного SSH-подключения:
 

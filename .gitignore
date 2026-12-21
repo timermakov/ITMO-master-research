@@ -41,3 +41,4 @@ infra/ansible/inventory.ini
 infra/ansible/*.private_key
 infra/ansible/*.pem
 infra/ansible/*.key
+infra/**/*.retry
