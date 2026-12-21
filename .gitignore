@@ -29,3 +29,15 @@ figures_tmp/
 .profiler-tools/
 
 nir3-notes/
+
+infra/.venv/
+infra/.venv-*/
+infra/**/.terraform/
+infra/**/*.tfstate
+infra/**/*.tfstate.*
+infra/**/*.tfvars
+infra/**/*-openrc.sh
+infra/ansible/inventory.ini
+infra/ansible/*.private_key
+infra/ansible/*.pem
+infra/ansible/*.key
