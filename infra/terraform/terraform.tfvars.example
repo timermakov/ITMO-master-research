@@ -1,0 +1,5 @@
+vm_name            = "itmo-vkr-bench"
+availability_zone = "CHANGE_ME"
+compute_flavor    = "STD2-8-16"
+key_pair_name     = "CHANGE_ME"
+network_name      = "CHANGE_ME"

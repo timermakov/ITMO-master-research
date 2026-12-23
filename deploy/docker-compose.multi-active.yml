@@ -12,10 +12,11 @@ services:
       DWSS_INDEX_KEYS: ${DWSS_INDEX_KEYS}
       DWSS_REPORT_SEED: ${DWSS_REPORT_SEED:-42}
       DWSS_EVENTS_PER_CLIENT: ${DWSS_EVENTS_PER_CLIENT:-20000}
+      GOMAXPROCS: ${DWSS_ACTIVE_GOMAXPROCS}
     ports:
       - "${DWSS_ACTIVE_2_HOST_PORT:-8082}:8080"
     restart: unless-stopped
-    cpus: 1.0
+    cpus: ${DWSS_ACTIVE_CPUS}
     depends_on:
       zookeeper:
         condition: service_healthy
@@ -33,10 +34,11 @@ services:
       DWSS_INDEX_KEYS: ${DWSS_INDEX_KEYS}
       DWSS_REPORT_SEED: ${DWSS_REPORT_SEED:-42}
       DWSS_EVENTS_PER_CLIENT: ${DWSS_EVENTS_PER_CLIENT:-20000}
+      GOMAXPROCS: ${DWSS_ACTIVE_GOMAXPROCS}
     ports:
       - "${DWSS_ACTIVE_3_HOST_PORT:-8083}:8080"
     restart: unless-stopped
-    cpus: 1.0
+    cpus: ${DWSS_ACTIVE_CPUS}
     depends_on:
       zookeeper:
         condition: service_healthy
@@ -54,10 +56,11 @@ services:
       DWSS_INDEX_KEYS: ${DWSS_INDEX_KEYS}
       DWSS_REPORT_SEED: ${DWSS_REPORT_SEED:-42}
       DWSS_EVENTS_PER_CLIENT: ${DWSS_EVENTS_PER_CLIENT:-20000}
+      GOMAXPROCS: ${DWSS_ACTIVE_GOMAXPROCS}
     ports:
       - "${DWSS_ACTIVE_4_HOST_PORT:-8084}:8080"
     restart: unless-stopped
-    cpus: 1.0
+    cpus: ${DWSS_ACTIVE_CPUS}
     depends_on:
       zookeeper:
         condition: service_healthy
@@ -75,10 +78,11 @@ services:
       DWSS_INDEX_KEYS: ${DWSS_INDEX_KEYS}
       DWSS_REPORT_SEED: ${DWSS_REPORT_SEED:-42}
       DWSS_EVENTS_PER_CLIENT: ${DWSS_EVENTS_PER_CLIENT:-20000}
+      GOMAXPROCS: ${DWSS_ACTIVE_GOMAXPROCS}
     ports:
       - "${DWSS_ACTIVE_5_HOST_PORT:-8085}:8080"
     restart: unless-stopped
-    cpus: 1.0
+    cpus: ${DWSS_ACTIVE_CPUS}
     depends_on:
       zookeeper:
         condition: service_healthy

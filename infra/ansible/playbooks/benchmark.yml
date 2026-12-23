@@ -1,0 +1,17 @@
+---
+- name: Deploy the benchmark source and build binaries
+  hosts: all
+  become: false
+
+  tasks:
+    - name: Clone or update the repository
+      ansible.builtin.git:
+        repo: "{{ repo_url }}"
+        dest: "{{ bench_root }}/src"
+        version: "{{ repo_version }}"
+        force: false
+
+    - name: Build benchmark binaries
+      ansible.builtin.command:
+        cmd: make build
+        chdir: "{{ bench_root }}/src"

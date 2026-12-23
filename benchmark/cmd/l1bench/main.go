@@ -78,40 +78,41 @@ type metrics struct {
 }
 
 type result struct {
-	Protocol          string       `json:"protocol"`
-	RunID             string       `json:"runId"`
-	Mode              string       `json:"mode"`
-	RPS               int          `json:"rps"`
-	Clients           int          `json:"clients"`
-	TraceName         string       `json:"traceName"`
-	TraceSHA256       string       `json:"traceSha256"`
-	WorkItems         int          `json:"workItems"`
-	StartedAt         time.Time    `json:"startedAt"`
-	GitCommit         string       `json:"gitCommit"`
-	GitDirty          bool         `json:"gitDirty"`
-	GoVersion         string       `json:"goVersion"`
-	Valid             bool         `json:"valid"`
-	Message           string       `json:"message,omitempty"`
-	ReadyMs           int64        `json:"readyMs"`
-	ReadyNs           int64        `json:"readyNs"`
-	ObservedReadyMs   int64        `json:"observedReadyMs"`
-	DrainMs           int64        `json:"drainMs"`
-	TrafficReadyMs    int64        `json:"trafficReadyMs"`
-	TrafficReady      bool         `json:"trafficReady"`
-	ActiveInstanceIDs []string     `json:"activeInstanceIds"`
-	ActiveCount       int          `json:"activeCount"`
-	MirrorRatio       float64      `json:"mirrorRatio"`
-	HoldSec           float64      `json:"holdSec"`
-	Work              workSnapshot `json:"work"`
-	L1                l1Snapshot   `json:"l1"`
-	FinalL1           l1Snapshot   `json:"finalL1"`
-	Primary           metrics      `json:"primary"`
-	Steady            metrics      `json:"steady"`
-	WarmProbe         metrics      `json:"warmProbe"`
-	RequestsFile      string       `json:"requestsFile"`
-	RequestsSHA256    string       `json:"requestsSha256"`
-	StatesFile        string       `json:"statesFile"`
-	StatesSHA256      string       `json:"statesSha256"`
+	Protocol           string       `json:"protocol"`
+	RunID              string       `json:"runId"`
+	Mode               string       `json:"mode"`
+	RPS                int          `json:"rps"`
+	Clients            int          `json:"clients"`
+	IndependentClients bool         `json:"independentClients"`
+	TraceName          string       `json:"traceName"`
+	TraceSHA256        string       `json:"traceSha256"`
+	WorkItems          int          `json:"workItems"`
+	StartedAt          time.Time    `json:"startedAt"`
+	GitCommit          string       `json:"gitCommit"`
+	GitDirty           bool         `json:"gitDirty"`
+	GoVersion          string       `json:"goVersion"`
+	Valid              bool         `json:"valid"`
+	Message            string       `json:"message,omitempty"`
+	ReadyMs            int64        `json:"readyMs"`
+	ReadyNs            int64        `json:"readyNs"`
+	ObservedReadyMs    int64        `json:"observedReadyMs"`
+	DrainMs            int64        `json:"drainMs"`
+	TrafficReadyMs     int64        `json:"trafficReadyMs"`
+	TrafficReady       bool         `json:"trafficReady"`
+	ActiveInstanceIDs  []string     `json:"activeInstanceIds"`
+	ActiveCount        int          `json:"activeCount"`
+	MirrorRatio        float64      `json:"mirrorRatio"`
+	HoldSec            float64      `json:"holdSec"`
+	Work               workSnapshot `json:"work"`
+	L1                 l1Snapshot   `json:"l1"`
+	FinalL1            l1Snapshot   `json:"finalL1"`
+	Primary            metrics      `json:"primary"`
+	Steady             metrics      `json:"steady"`
+	WarmProbe          metrics      `json:"warmProbe"`
+	RequestsFile       string       `json:"requestsFile"`
+	RequestsSHA256     string       `json:"requestsSha256"`
+	StatesFile         string       `json:"statesFile"`
+	StatesSHA256       string       `json:"statesSha256"`
 }
 
 func main() {
@@ -122,6 +123,9 @@ func main() {
 		rps, clients, probe                                 int
 		probeSLOMs, mirrorRatio                             float64
 		maxReady, drainTimeout, timeout, hold               time.Duration
+		independent                                         bool
+		worker                                              bool
+		workerTarget, readyFile, startFile, stopFile        string
 	}
 	flag.StringVar(&cfg.mode, "mode", "", "control, p, or c")
 	flag.StringVar(&cfg.tracePath, "trace", "", "JSON trace with clientIDs")
@@ -142,14 +146,31 @@ func main() {
 	flag.DurationVar(&cfg.drainTimeout, "drain-timeout", 10*time.Second, "maximum time to drain report builds")
 	flag.DurationVar(&cfg.hold, "hold", 0, "steady-state load duration after readiness")
 	flag.DurationVar(&cfg.timeout, "timeout", 10*time.Second, "request timeout")
+	flag.BoolVar(&cfg.independent, "independent-clients", false, "run each logical client in a separate process")
+	flag.BoolVar(&cfg.worker, "worker", false, "run one load worker process")
+	flag.StringVar(&cfg.workerTarget, "worker-target", "", "worker target URL")
+	flag.StringVar(&cfg.readyFile, "ready-file", "", "worker ready marker")
+	flag.StringVar(&cfg.startFile, "start-file", "", "shared worker start marker")
+	flag.StringVar(&cfg.stopFile, "stop-file", "", "shared worker stop marker")
 	flag.Parse()
-	if err := run(cfg.mode, cfg.tracePath, cfg.out, cfg.activeURL, cfg.activeIDs, cfg.warmupURL, cfg.proxyURL, cfg.coordURL, cfg.zk, cfg.service, cfg.rps, cfg.clients, cfg.probe, cfg.probeSLOMs, cfg.mirrorRatio, cfg.maxReady, cfg.drainTimeout, cfg.hold, cfg.timeout); err != nil {
+	if cfg.worker {
+		if cfg.workerTarget == "" || cfg.readyFile == "" || cfg.startFile == "" || cfg.stopFile == "" {
+			fmt.Fprintln(os.Stderr, "worker target and marker files are required")
+			os.Exit(2)
+		}
+		if err := runWorker(cfg.mode, cfg.workerTarget, cfg.tracePath, cfg.out, cfg.rps, cfg.timeout, cfg.zk, cfg.service, splitCSV(cfg.activeURL), splitCSV(cfg.activeIDs), cfg.warmupURL, cfg.readyFile, cfg.startFile, cfg.stopFile); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if err := run(cfg.mode, cfg.tracePath, cfg.out, cfg.activeURL, cfg.activeIDs, cfg.warmupURL, cfg.proxyURL, cfg.coordURL, cfg.zk, cfg.service, cfg.rps, cfg.clients, cfg.probe, cfg.probeSLOMs, cfg.mirrorRatio, cfg.maxReady, cfg.drainTimeout, cfg.hold, cfg.timeout, cfg.independent); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(mode, tracePath, out, activeURL, activeIDsCSV, warmupURL, proxyURL, coordURL, zk, service string, rps, clients, probe int, probeSLOMs, mirrorRatio float64, maxReady, drainTimeout, hold, timeout time.Duration) error {
+func run(mode, tracePath, out, activeURL, activeIDsCSV, warmupURL, proxyURL, coordURL, zk, service string, rps, clients, probe int, probeSLOMs, mirrorRatio float64, maxReady, drainTimeout, hold, timeout time.Duration, independent bool) error {
 	if mode != "control" && mode != "p" && mode != "c" {
 		return fmt.Errorf("mode must be control, p, or c")
 	}
@@ -214,7 +235,7 @@ func run(mode, tracePath, out, activeURL, activeIDsCSV, warmupURL, proxyURL, coo
 	startedAt := time.Now().UTC()
 	res := result{
 		Protocol: "l1-mvp-2", RunID: startedAt.Format("20060102T150405.000000000Z") + "-" + mode,
-		Mode: mode, RPS: rps, Clients: clients,
+		Mode: mode, RPS: rps, Clients: clients, IndependentClients: independent,
 		TraceName: trace.Name, TraceSHA256: fmt.Sprintf("%x", sha256.Sum256(traceBytes)),
 		WorkItems: len(trace.ClientIDs), StartedAt: startedAt, GitCommit: commit,
 		GitDirty: dirty, GoVersion: runtime.Version(), HoldSec: hold.Seconds(), MirrorRatio: mirrorRatio,
@@ -228,7 +249,7 @@ func run(mode, tracePath, out, activeURL, activeIDsCSV, warmupURL, proxyURL, coo
 		baseURL = "http://clientroute"
 	}
 	startSignal := make(chan struct{})
-	attackers, closers, results, err := startAttacks(mode, baseURL, trace.ClientIDs, rps, clients, timeout, zk, service, activeURLs, activeIDs, warmupURL, startSignal)
+	stopAttackers, closers, results, err := startAttacks(mode, baseURL, trace.ClientIDs, rps, clients, timeout, zk, service, activeURLs, activeIDs, warmupURL, startSignal, independent, tracePath, out)
 	if err != nil {
 		return fmt.Errorf("start attacks: %w", err)
 	}
@@ -240,9 +261,7 @@ func run(mode, tracePath, out, activeURL, activeIDsCSV, warmupURL, proxyURL, coo
 	start := time.Now()
 	close(startSignal)
 	readyAt, observedReadyAt, stateSamples, message := waitReady(client, target, start, maxReady)
-	for _, attacker := range attackers {
-		attacker.Stop()
-	}
+	stopAttackers()
 	allPrimary := <-results
 	for _, closeClient := range closers {
 		closeClient()
@@ -298,7 +317,7 @@ func run(mode, tracePath, out, activeURL, activeIDsCSV, warmupURL, proxyURL, coo
 	records = append(records, probeRecords...)
 	if hold > 0 && res.Valid {
 		steadySignal := make(chan struct{})
-		steadyAttackers, steadyClosers, steadyResults, err := startAttacks(mode, baseURL, trace.ClientIDs, rps, clients, timeout, zk, service, activeURLs, activeIDs, warmupURL, steadySignal)
+		steadyStopAttackers, steadyClosers, steadyResults, err := startAttacks(mode, baseURL, trace.ClientIDs, rps, clients, timeout, zk, service, activeURLs, activeIDs, warmupURL, steadySignal, independent, tracePath, out)
 		if err != nil {
 			return fmt.Errorf("start steady attacks: %w", err)
 		}
@@ -309,9 +328,7 @@ func run(mode, tracePath, out, activeURL, activeIDsCSV, warmupURL, proxyURL, coo
 		}()
 		close(steadySignal)
 		time.Sleep(hold)
-		for _, attacker := range steadyAttackers {
-			attacker.Stop()
-		}
+		steadyStopAttackers()
 		steady := <-steadyResults
 		res.Steady = summarize(steady, hold.Seconds())
 		records = append(records, requestRecords(steady, "steady", time.Time{}, true)...)

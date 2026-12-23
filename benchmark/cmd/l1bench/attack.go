@@ -65,7 +65,10 @@ func requestRecords(results []vegeta.Result, phase string, readyAt time.Time, va
 	return records
 }
 
-func startAttacks(mode, baseURL string, ids []int64, rps, clients int, timeout time.Duration, zk, service string, activeURLs, activeIDs []string, warmupURL string, startSignal <-chan struct{}) ([]*vegeta.Attacker, []func(), <-chan []vegeta.Result, error) {
+func startAttacks(mode, baseURL string, ids []int64, rps, clients int, timeout time.Duration, zk, service string, activeURLs, activeIDs []string, warmupURL string, startSignal <-chan struct{}, independent bool, tracePath, out string) (func(), []func(), <-chan []vegeta.Result, error) {
+	if independent {
+		return startProcessAttacks(mode, baseURL, rps, clients, timeout, zk, service, activeURLs, activeIDs, warmupURL, startSignal, tracePath, out)
+	}
 	rates := distributeRate(clients, rps)
 	var sequence atomic.Uint64
 	targeter := func(target *vegeta.Target) error {
@@ -143,7 +146,12 @@ func startAttacks(mode, baseURL string, ids []int64, rps, clients int, timeout t
 		wg.Wait()
 		close(resultChannel)
 	}()
-	return attackers, closers, collected, nil
+	stop := func() {
+		for _, attacker := range attackers {
+			attacker.Stop()
+		}
+	}
+	return stop, closers, collected, nil
 }
 
 func resolveActiveURL(addr string, activeIDs, activeURLs []string) (string, bool) {
