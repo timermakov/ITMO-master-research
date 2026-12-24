@@ -119,6 +119,7 @@ Projects/
 - [docs/warmkit-api.md](warmkit-api.md) — API библиотеки warmkit
 - [docs/nir/](nir/) — тексты НИР 2 (исследование и отчёт)
 - [LoadedService/README.md](../LoadedService/README.md) — HTTP API сервиса
+- [GROUP_WARMUP.md](GROUP_WARMUP.md) — групповое распространение информации на 100–500 процессов
 
 ## Конфигурация
 

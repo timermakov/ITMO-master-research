@@ -3,6 +3,8 @@ data/
 results/
 *.exe
 *.log
+*.doc
+*.docx
 .env
 .env.local
 .env.*.local
