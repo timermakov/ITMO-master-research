@@ -1,4 +1,4 @@
-.PHONY: test vet lint build tidy profile-cpu profile-flame profile-heap load compose-up compose-down bench-s0 bench-s-ref bench-s-dw bench-overhead bench-h4 bench-all figures results-v4 l1-mvp l1-analysis
+.PHONY: test vet lint build tidy profile-cpu profile-flame profile-heap load compose-up compose-down bench-s0 bench-s-ref bench-s-dw bench-overhead bench-h4 bench-all figures results-v4 l1-mvp l1-analysis group-run group-analysis
 
 ifneq (,$(wildcard .env.local))
 include .env.local
@@ -8,6 +8,8 @@ endif
 GOLANGCI_LINT_CACHE ?= $(CURDIR)/.cache/golangci-lint
 L1_RESULTS ?= results/l1-mvp
 L1_TRACE ?= benchmark/traces/l1-mvp-100.json
+GROUP_CONFIG ?= results/group-warmup/run.json
+GROUP_RESULTS ?= results/group-warmup
 
 test:
 	cd clientroute && go test ./...
@@ -49,6 +51,8 @@ build:
 	cd cmd/warmup-coordinator && go build -o ../../bin/warmup-coordinator .
 	cd benchmark && go build -o ../bin/bench ./cmd/bench
 	cd benchmark && go build -o ../bin/l1bench ./cmd/l1bench
+	cd LoadedService && go build -o ../bin/group-warmup-node ./cmd/group-warmup-node
+	cd benchmark && go build -o ../bin/group-warmup-bench ./cmd/group-warmup-bench
 
 results-v4:
 	python benchmark/scripts/analyze_v4.py results/v4
@@ -120,3 +124,10 @@ l1-mvp:
 
 l1-analysis:
 	python benchmark/scripts/analyze_l1_mvp.py $(L1_RESULTS) --trace $(L1_TRACE) --figures
+
+group-run:
+	cd benchmark && go run ./cmd/group-warmup-bench --config ../$(GROUP_CONFIG)
+
+group-analysis:
+	python benchmark/scripts/analyze_group_warmup.py $(GROUP_RESULTS)
+	python benchmark/scripts/figures_group_warmup.py $(GROUP_RESULTS)
